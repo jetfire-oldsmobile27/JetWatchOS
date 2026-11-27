@@ -11,13 +11,79 @@
 #include "core/PowerManager.h"
 #include "core/Protocol.h"
 #include "core/DataCache.hpp"
+#include "core/UiQueue.h"
+#include "core/WorkerPool.h"
 #include "ui/ui_common.h"
 #include <FFat.h>
 #include <LV_Helper.h>
+#include <esp_heap_caps.h>
+#include <esp_memory_utils.h>
 #include "core/SurvivalMode.hpp"
 #include "ui/ui_splash.hpp"
 
 #include <expected>
+
+// ============================================================================
+//  DMA-способный дисплей-прокси
+// ============================================================================
+//  Штатный beginLvglHelper(instance) для T-Watch S3 делает
+//  board.useDMA() == false, поэтому LVGL получает draw-буферы в PSRAM.
+//  Дальше esp_lcd на КАЖДУЮ SPI-транзакцию вынужден выделять внутренний
+//  DMA-"bounce" буфер (setup_dma_priv_buffer), копировать туда пиксели и
+//  освобождать. При фрагментации внутренней RAM heap_caps_aligned_alloc()
+//  на 19–38 КБ падает:
+//
+//      spi_master: Failed to allocate priv TX buffer
+//      lcd_panel.io.spi: spi transmit (queue) color failed
+//      lcd_panel.st7789: panel_st7789_draw_bitmap: io tx color failed
+//
+//  Эти части кадра просто не доходят до панели — отсюда «замёрзшая»
+//  половина экрана.
+//
+//  Прокси только переопределяет useDMA() -> true; сам beginLvglHelper
+//  выделяет два буфера по (240*240/6)*2 = 19200 байт в MALLOC_CAP_DMA
+//  (внутренняя RAM) и включает PARTIAL-режим. Тогда DMA работает напрямую
+//  из буфера: без аллокаций в момент кадра, без memcpy из PSRAM и без
+//  зависимости от фрагментации кучи.
+// ============================================================================
+class DmaDisplayProxy : public LilyGo_Display {
+public:
+    DmaDisplayProxy() : LilyGo_Display(SPI_DRIVER, /*full_refresh=*/false) {}
+
+    // Если внутренней DMA-памяти на два буфера не хватает — откатываемся
+    // к штатному PSRAM-пути (медленнее, но не assert() при старте).
+    void setUseDma(bool on) { _use_dma = on; }
+
+    void setRotation(uint8_t r) override { instance.setRotation(r); }
+    uint8_t getRotation() override        { return instance.getRotation(); }
+
+    void pushColors(uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2,
+                    uint16_t *color) override {
+        instance.pushColors(x1, y1, x2, y2, color);
+    }
+
+    uint16_t width() override  { return instance.width(); }
+    uint16_t height() override { return instance.height(); }
+
+    uint8_t getPoint(int16_t *x, int16_t *y, uint8_t n) override {
+        return instance.getPoint(x, y, n);
+    }
+    RotaryMsg_t getRotary() override { return instance.getRotary(); }
+    int getKeyChar(char *c) override { return instance.getKeyChar(c); }
+
+    bool hasTouch() override    { return instance.hasTouch(); }
+    bool hasEncoder() override  { return instance.hasEncoder(); }
+    bool hasKeyboard() override { return instance.hasKeyboard(); }
+    void feedback(void *args) override { instance.feedback(args); }
+
+    // Ключевое отличие от LilyGoDispSPI::useDMA() == false.
+    bool useDMA() override { return _use_dma; }
+
+private:
+    bool _use_dma = true;
+};
+
+static DmaDisplayProxy g_lv_display;
 
 // ============================================================================
 //  BMA423 — педометр через IRQ (SENSOR_STEPS_UPDATED)
@@ -201,10 +267,27 @@ void setup() {
   Serial.begin(115200);
   crash_init();
 
+  // Инфраструктура многозадачности — до первого UI/фонового вызова.
+  hw_i2c_begin();
+  ui_queue_begin();
+  worker::begin();
+
   instance.begin();
   instance.powerControl(POWER_RADIO, false);
   WiFi.mode(WIFI_OFF);
-  beginLvglHelper(instance);
+
+  // Сколько нужно LVGL: два PARTIAL-буфера по (w*h/6)*2 байт + запас.
+  {
+    size_t need = (size_t)instance.width() * instance.height() / 6 * 2 * 2 + 8 * 1024;
+    size_t avail = heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    bool use_dma = avail >= need;
+    g_lv_display.setUseDma(use_dma);
+    Serial.printf("[LVGL] draw-buffers: need=%u dma_largest=%u -> %s\n",
+                  (unsigned)need, (unsigned)avail,
+                  use_dma ? "DMA(internal)" : "PSRAM fallback");
+  }
+
+  beginLvglHelper(g_lv_display);
 
   // ---- Splash с этого момента ----
   ui_splash_begin();
@@ -213,10 +296,15 @@ void setup() {
 
   lv_display_t *d = lv_display_get_default();
   lv_draw_buf_t *db = lv_display_get_buf_active(d);
-  Serial.printf("[LVGL] %dx%d  data=%p  data_size=%u  render_mode=%d\n",
+  Serial.printf("[LVGL] %dx%d  data=%p  data_size=%u  render_mode=%d dma_capable=%d\n",
                 lv_display_get_horizontal_resolution(d),
                 lv_display_get_vertical_resolution(d), db ? db->data : nullptr,
-                db ? db->data_size : 0, lv_display_get_render_mode(d));
+                db ? db->data_size : 0, lv_display_get_render_mode(d),
+                (db && db->data) ? (int)esp_ptr_dma_capable(db->data) : 0);
+  Serial.printf("[HEAP] boot: int=%u dma_largest=%u psram=%u\n",
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL),
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
   ui_splash_step("Storage", 22);
   Database::inst().begin();
@@ -261,6 +349,7 @@ void setup() {
 
   ui_splash_step("Ready", 100);
 
+  // GPS-поллинг не должен конкурировать с loopTask на core 1.
   xTaskCreatePinnedToCore(
       [](void *) {
         while (true) {
@@ -268,7 +357,7 @@ void setup() {
           vTaskDelay(pdMS_TO_TICKS(2000));
         }
       },
-      "gpslog", 4 * 1024, nullptr, 3, nullptr, 1);
+      "gpslog", 5 * 1024, nullptr, 2, nullptr, 0);
 }
 
 void loop() {
@@ -280,18 +369,31 @@ void loop() {
     poll_serial_time_sync();
     hw_poll_wifi();
 
+    // 1) Результаты фоновых задач, которым нужно тронуть LVGL.
+    //    Выполняется только здесь, в loopTask (LV_USE_OS == LV_OS_NONE).
+    ui_queue_poll();
+
+    // 2) instance.loop() разбирает IRQ сенсора/PMU и сам ходит в Wire
+    //    (LilyGoLib). Держим мьютекс вокруг, чтобы это не перемешивалось
+    //    с чтениями RTC/PMU из datacache и с вибро/аудио.
+    //    Отрисовку под мьютекс не берём: UI-таймеры используют HwI2cLock
+    //    точечно, иначе кадр ждал бы окончания чужой I2C-транзакции.
     CRASH_MARK("instance.loop");
+    hw_i2c_lock();
     instance.loop();
+    hw_i2c_unlock();
 
     CRASH_MARK("notif.poll");
     app_notifications_poll();
 
     CRASH_MARK("lv_task");
     uint32_t now = millis();
-    if (PowerManager::inst().isScreenOff()) {
-        if (now - last_lv >= 200) { last_lv = now; lv_task_handler(); }
-    } else {
+    bool screen_off = PowerManager::inst().isScreenOff();
+    if (!screen_off || now - last_lv >= 200) {
         last_lv = now;
+        // Доступы к Wire из UI-таймеров (циферблаты/настройки) берут
+        // мьютекс точечно через HwI2cLock, поэтому блокировать цикл
+        // отрисовки на всё время lv_task_handler() не нужно.
         lv_task_handler();
     }
 
@@ -308,13 +410,13 @@ void loop() {
         PowerManager::inst().tick();
         AlarmManager::inst().tick();
     }
-    if (now - last_db_flush > 20000) {
+
+    // Запись шагов — раз в минуту и всегда асинхронно (io-worker).
+    if (now - last_db_flush > 60000) {
         last_db_flush = now;
-        apptask_run_detached([]() {
-            Database::inst().flushSteps();
-        });
+        Database::inst().flushSteps();
     }
 
     BleService::inst().poll();
-    delay(PowerManager::inst().isScreenOff() ? 50 : 5);
+    delay(screen_off ? 50 : 5);
 }

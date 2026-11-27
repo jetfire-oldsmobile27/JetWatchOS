@@ -3,6 +3,7 @@
 #include <FFat.h>
 #include <esp_system.h>
 #include <esp_attr.h>
+#include <esp_heap_caps.h>
 #include <exception>
 #include <lvgl.h>
 
@@ -103,8 +104,14 @@ void crash_tick()
     g_ctx.free_heap   = ESP.getFreeHeap();
     g_ctx.min_heap    = ESP.getMinFreeHeap();
     g_ctx.lv_used_pct = m.used_pct;
-    Serial.printf("[HB] up=%lus heap=%u min=%u lv=%u%% mark=%s\n",
-                  now / 1000, g_ctx.free_heap, g_ctx.min_heap, m.used_pct, g_ctx.where);
+    Serial.printf("[HB] up=%lus heap=%u min=%u lv=%u%% int=%u dma=%u "
+                  "psram=%u stack=%u mark=%s\n",
+                  now / 1000, g_ctx.free_heap, g_ctx.min_heap, m.used_pct,
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                  (unsigned)uxTaskGetStackHighWaterMark(nullptr),
+                  g_ctx.where);
         static uint32_t last_fs_check = 0;
     if (now - last_fs_check > 60000) {
         last_fs_check = now;

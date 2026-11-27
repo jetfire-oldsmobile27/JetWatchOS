@@ -93,6 +93,7 @@ bool read_accel(float& x, float& y, float& z)
 {
 #if defined(USING_BMA423_SENSOR)
     if (!(hw_get_device_online() & HW_BMA423_ONLINE)) return false;
+    HwI2cLock i2c;
     int16_t rx, ry, rz;
     if (!instance.sensor.getAccelerometer(rx, ry, rz)) return false;
     x = rx; y = ry; z = rz;

@@ -74,20 +74,15 @@ static void refresh_steps()
 
 static void refresh_temp()
 {
-    if (!(hw_get_device_online() & HW_BMA423_ONLINE)) {
-        portENTER_CRITICAL(&s_mux);
-        s_temp_ok = false;
-        portEXIT_CRITICAL(&s_mux);
-        return;
-    }
     uint32_t t0 = millis();
-    float c = instance.sensor.getTemperature(SensorBMA423::TEMP_DEG);
+    float c = 0.f;
+    bool ok = hw_get_temperature(c);
     uint32_t dt = millis() - t0;
     if (dt > 30) Serial.printf("[CACHE] bma temp took %u ms\n", dt);
 
     portENTER_CRITICAL(&s_mux);
     s_temp    = c;
-    s_temp_ok = true;
+    s_temp_ok = ok;
     portEXIT_CRITICAL(&s_mux);
 }
 

@@ -8,7 +8,10 @@
 #include <NimBLEDevice.h>
 #include <WiFi.h>
 #include <freertos/queue.h>
+#include <freertos/task.h>
+#include <string>
 #include "core/SurvivalMode.hpp"
+#include "core/WorkerPool.h"
 
 static NimBLEServer*         s_srv  {nullptr};
 static NimBLECharacteristic* s_tx   {nullptr};
@@ -19,35 +22,81 @@ static NimBLECharacteristic* s_rx   {nullptr};
 struct BleLine { char s[256]; };
 static QueueHandle_t s_q  {nullptr};
 
-struct TxItem { char s[256]; };
+// ---------------------------------------------------------------------------
+//  BLE TX
+// ---------------------------------------------------------------------------
+//  notify() может блокироваться на десятки миллисекунд (стек занят, телефон
+//  не подтверждает). Раньше это происходило в loopTask и напрямую
+//  останавливало LVGL (а в sendJson() — ещё и с delay(15) до 300 мс).
+//  Теперь все исходящие сообщения складываются в очередь, а отправляет их
+//  отдельная задача на core 0.
+// ---------------------------------------------------------------------------
+struct TxMsg { char* data; size_t len; };
 static QueueHandle_t s_tx_q = nullptr;
 static TaskHandle_t  s_tx_task = nullptr;
 
 static void ble_tx_task(void*) {
-    TxItem it;
+    TxMsg m{};
     while (true) {
-        if (xQueueReceive(s_tx_q, &it, portMAX_DELAY) != pdPASS) continue;
-        if (!s_tx) continue;
+        if (xQueueReceive(s_tx_q, &m, portMAX_DELAY) != pdPASS) continue;
+        if (!m.data) continue;
 
-        size_t len = strlen(it.s);
-        const size_t chunk = 240;
-        size_t off = 0;
-        while (off < len) {
-            size_t n = std::min(chunk, len - off);
-            s_tx->setValue(reinterpret_cast<const uint8_t*>(it.s + off), n);
-            // 3 попытки × 8 мс — если стек занят, дропаем, телефон переспросит
-            bool ok = false;
-            for (int i = 0; i < 3; ++i) {
-                if (s_tx->notify()) { ok = true; break; }
-                vTaskDelay(pdMS_TO_TICKS(8));
+        if (s_tx && BleService::inst().active()) {
+            const size_t chunk = 240;
+            size_t off = 0;
+            while (off < m.len) {
+                size_t n = (m.len - off < chunk) ? (m.len - off) : chunk;
+                s_tx->setValue(reinterpret_cast<const uint8_t*>(m.data + off), n);
+                // 3 попытки × 8 мс — если стек занят, дропаем, телефон переспросит
+                bool ok = false;
+                for (int i = 0; i < 3; ++i) {
+                    if (s_tx->notify()) { ok = true; break; }
+                    vTaskDelay(pdMS_TO_TICKS(8));
+                }
+                if (!ok) {
+                    Serial.printf("[BLE] notify drop off=%u\n", (unsigned)off);
+                    break;
+                }
+                off += n;
             }
-            if (!ok) {
-                Serial.printf("[BLE] notify drop off=%u\n", (unsigned)off);
-                break;
-            }
-            off += n;
         }
+        free(m.data);
     }
+}
+
+static void ble_tx_start()
+{
+    if (s_tx_task) return;
+
+    if (!s_tx_q) s_tx_q = xQueueCreate(8, sizeof(TxMsg));
+    if (!s_tx_q) {
+        Serial.println("[BLE] tx queue alloc failed");
+        return;
+    }
+
+    if (xTaskCreatePinnedToCore(ble_tx_task, "ble_tx", 5 * 1024,
+                                nullptr, 4, &s_tx_task, /*core*/ 0) != pdPASS) {
+        Serial.println("[BLE] tx task create failed");
+        s_tx_task = nullptr;
+    }
+}
+
+static bool ble_enqueue(const char* data, size_t len)
+{
+    if (!s_tx_q || !s_tx || !data) return false;
+
+    char* copy = static_cast<char*>(malloc(len + 1));
+    if (!copy) return false;
+    memcpy(copy, data, len);
+    copy[len] = 0;
+
+    TxMsg m{copy, len};
+    if (xQueueSend(s_tx_q, &m, 0) != pdPASS) {
+        free(copy);
+        Serial.println("[BLE] tx queue full, drop");
+        return false;
+    }
+    return true;
 }
 
 void ble_set_active(bool on) { /* no-op, активность ведётся через PowerManager */ }
@@ -60,8 +109,15 @@ class SrvCB : public NimBLEServerCallbacks {
     }
     void onDisconnect(NimBLEServer* s, NimBLEConnInfo& info, int reason) override {
         Serial.printf("[BLE] disconnected reason=%d\n", reason);
-        vTaskDelay(pdMS_TO_TICKS(300));
-        NimBLEDevice::startAdvertising();
+        // Этот колбэк выполняется в задаче стека NimBLE: спать здесь 300 мс
+        // нельзя — задерживается весь BLE-стек. Перезапуск рекламы
+        // откладываем в фоновый lane.
+        if (!worker::post_bg([]() {
+                vTaskDelay(pdMS_TO_TICKS(300));
+                NimBLEDevice::startAdvertising();
+            })) {
+            NimBLEDevice::startAdvertising();
+        }
     }
 };
 static SrvCB s_srv_cb;
@@ -108,17 +164,18 @@ void BleService::begin(const char* name)
     adv->setMaxInterval(320);
     NimBLEDevice::startAdvertising();
 
+    ble_tx_start();
     _active = true;
 }
 
 void BleService::end()
 {
+    _active = false;
     if (s_srv) {
         auto peers = s_srv->getPeerDevices();
         for (auto h : peers) s_srv->disconnect(h);
     }
     NimBLEDevice::stopAdvertising();
-    _active = false;
     // НЕ deinit — оставляем стек живым, чтобы begin() снова работал
 }
 
@@ -127,22 +184,7 @@ void BleService::_sendJson(JsonDocument& doc) {
     String out;
     serializeJson(doc, out);
     out += '\n';
-    const size_t chunk = 240;
-    size_t off = 0;
-    while (off < out.length()) {
-        size_t n = min(chunk, out.length() - off);
-        s_tx->setValue(reinterpret_cast<const uint8_t*>(out.c_str() + off), n);
-        bool sent = false;
-        for (int i = 0; i < 3; ++i) {
-            if (s_tx->notify()) { sent = true; break; }
-            vTaskDelay(pdMS_TO_TICKS(8));
-        }
-        if (!sent) {
-            Serial.printf("[BLE] notify drop off=%u\n", (unsigned)off);
-            return;
-        }
-        off += n;
-    }
+    ble_enqueue(out.c_str(), out.length());
 }
 
 void BleService::feedLine(const char* s)
@@ -225,15 +267,27 @@ void BleService::_handleLine(const char* s)
         cfg.wifi_on = true;
         db.saveConfig();
 
-        wifi_conn_params_t p;
-        p.ssid = ssid; p.password = pwd;
-        hw_set_wifi_connect(p);
+        // WiFi.begin()/стек могут занять сотни миллисекунд — не в loopTask.
+        std::string s_ssid(cfg.wifi_ssid);
+        std::string s_pwd(cfg.wifi_pwd);
+        if (!worker::post_bg([s_ssid, s_pwd]() {
+                wifi_conn_params_t p;
+                p.ssid = s_ssid;
+                p.password = s_pwd;
+                hw_set_wifi_connect(p);
+            })) {
+            wifi_conn_params_t p;
+            p.ssid = cfg.wifi_ssid;
+            p.password = cfg.wifi_pwd;
+            hw_set_wifi_connect(p);
+        }
 
         JsonDocument r; reply(r, id, true);
     }
     else if (!strcmp(cmd, "wifi_off")) {
-        WiFi.disconnect(true);
-        cfg.wifi_on = false; db.saveConfig();
+        cfg.wifi_on = false;
+        db.saveConfig();
+        worker::post_bg([]() { WiFi.disconnect(true); });
         JsonDocument r; reply(r, id, true);
     }
     else if (!strcmp(cmd, "bt")) {
@@ -323,29 +377,59 @@ void BleService::_handleLine(const char* s)
     }
     else if (!strcmp(cmd, "steps")) {
         uint16_t days = d["days"] | 7;
-        auto list = db.stepsRange(days);
-        JsonDocument r;
-        JsonArray arr = r["days"].to<JsonArray>();
-        for (auto& sd : list) {
-            JsonObject o = arr.add<JsonObject>();
-            o["ymd"] = sd.ymd; o["steps"] = sd.steps;
+        // Чтение JSON с FFat — в фон, ответ уйдёт из worker'а.
+        if (!worker::post_bg([days, id]() {
+                auto list = Database::inst().stepsRange(days);
+                JsonDocument r;
+                JsonArray arr = r["days"].to<JsonArray>();
+                for (auto& sd : list) {
+                    JsonObject o = arr.add<JsonObject>();
+                    o["ymd"] = sd.ymd; o["steps"] = sd.steps;
+                }
+                r["id"] = id; r["ok"] = true;
+                BleService::inst().sendJson(r);
+            })) {
+            auto list = db.stepsRange(days);
+            JsonDocument r;
+            JsonArray arr = r["days"].to<JsonArray>();
+            for (auto& sd : list) {
+                JsonObject o = arr.add<JsonObject>();
+                o["ymd"] = sd.ymd; o["steps"] = sd.steps;
+            }
+            reply(r, id, true);
         }
-        reply(r, id, true);
     }
     else if (!strcmp(cmd, "training_list")) {
-        auto list = db.trainingList();
-        JsonDocument r;
-        JsonArray arr = r["items"].to<JsonArray>();
-        for (auto& t : list) {
-            JsonObject o = arr.add<JsonObject>();
-            o["id"]=t.id; o["type"]=t.type; o["start"]=t.start_ts;
-            o["dur"]=t.duration_s; o["steps"]=t.steps; o["dist"]=t.distance_m;
+        if (!worker::post_bg([id]() {
+                auto list = Database::inst().trainingList();
+                JsonDocument r;
+                JsonArray arr = r["items"].to<JsonArray>();
+                for (auto& t : list) {
+                    JsonObject o = arr.add<JsonObject>();
+                    o["id"]=t.id; o["type"]=t.type; o["start"]=t.start_ts;
+                    o["dur"]=t.duration_s; o["steps"]=t.steps; o["dist"]=t.distance_m;
+                }
+                r["id"] = id; r["ok"] = true;
+                BleService::inst().sendJson(r);
+            })) {
+            auto list = db.trainingList();
+            JsonDocument r;
+            JsonArray arr = r["items"].to<JsonArray>();
+            for (auto& t : list) {
+                JsonObject o = arr.add<JsonObject>();
+                o["id"]=t.id; o["type"]=t.type; o["start"]=t.start_ts;
+                o["dur"]=t.duration_s; o["steps"]=t.steps; o["dist"]=t.distance_m;
+            }
+            reply(r, id, true);
         }
-        reply(r, id, true);
     }
     else if (!strcmp(cmd, "training_clear")) {
-        db.trainingClear(d["tid"] | 0);
-        JsonDocument r; reply(r, id, true);
+        uint32_t tid = d["tid"] | 0;
+        worker::post_bg([tid, id]() {
+            Database::inst().trainingClear(tid);
+            JsonDocument r; r["id"] = id; r["ok"] = true;
+            BleService::inst().sendJson(r);
+        });
     }
     else if (!strcmp(cmd, "time_sync")) {
         time_t ts       = (time_t)(uint32_t)(d["unix"] | 0u);
@@ -367,9 +451,7 @@ void BleService::_handleLine(const char* s)
                     local.tm_hour, local.tm_min, local.tm_sec);
 
         if (hw_get_device_online() & HW_RTC_ONLINE) {
-            instance.rtc.setDateTime(
-                local.tm_year + 1900, local.tm_mon + 1, local.tm_mday,
-                local.tm_hour, local.tm_min, local.tm_sec);
+            hw_rtc_set_tm(local);
         }
 
         // Дать datacache шанс перечитать RTC — иначе forceTodayFlush
@@ -406,9 +488,16 @@ void BleService::_handleLine(const char* s)
         bool on = d["on"] | true;
         if (on) {
             JsonDocument r;
-            reply(r, id, true);  
-            delay(700);
-            survival::armAndReboot(); // never returns!
+            reply(r, id, true);
+            // Пауза нужна, чтобы TX-задача успела отправить ответ. Раньше
+            // delay(700) блокировал loopTask/LVGL.
+            if (!worker::post_bg([]() {
+                    vTaskDelay(pdMS_TO_TICKS(900));
+                    survival::armAndReboot(); // never returns!
+                })) {
+                delay(900);
+                survival::armAndReboot();
+            }
         } else {
             survival::disarmFromPhone();
             JsonDocument r;
@@ -424,24 +513,9 @@ void BleService::_handleLine(const char* s)
 // BleService.cpp — зеркалит механизм, которым уже пользуются
 // eventTrainingStart/eventTrainingEnd, но без обёртки "ev"
 void BleService::sendJson(const char* json) {
-    if (!_active || !s_tx) return;
+    if (!_active || !s_tx || !json) return;
 
-    std::string line(json);
-    line.push_back('\n');
-
-    const size_t chunk = 240;
-    size_t off = 0;
-    while (off < line.size()) {
-        size_t n = std::min(chunk, line.size() - off);
-        s_tx->setValue(reinterpret_cast<const uint8_t*>(line.data() + off), n);
-
-        int tries = 0;
-        while (!s_tx->notify() && ++tries < 20) delay(15);
-        if (tries >= 20) {
-            Serial.printf("[BLE] notify give up at off=%u\n", (unsigned)off);
-            return;
-        }
-        off += n;
-        delay(5);
-    }
+    String line(json);
+    line += '\n';
+    ble_enqueue(line.c_str(), line.length());
 }

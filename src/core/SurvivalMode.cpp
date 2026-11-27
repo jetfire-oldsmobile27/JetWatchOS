@@ -91,6 +91,7 @@ static uint64_t rtc_now_epoch()
 static uint32_t read_battery_percent()
 {
     if (hw_get_device_online() & HW_PMU_ONLINE) {
+        HwI2cLock i2c;
         int pct = instance.pmu.getBatteryPercent();
         if (pct < 0)   pct = 0;
         if (pct > 100) pct = 100;
@@ -115,6 +116,7 @@ static void configure_wake_sources()
     // 1) Инициализируем PMU и разрешаем IRQ по короткому нажатию PWR.
     //    Без этого AXP2101 не будет дёргать линию PMU_INT.
     if (hw_get_device_online() & HW_PMU_ONLINE) {
+        HwI2cLock i2c;
         instance.pmu.disableIRQ(XPOWERS_AXP2101_ALL_IRQ);
         instance.pmu.clearIrqStatus();
         instance.pmu.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ);
@@ -177,6 +179,7 @@ static void wait_for_button_release()
     }
 
     if (hw_get_device_online() & HW_PMU_ONLINE) {
+        HwI2cLock i2c;
         instance.pmu.clearIrqStatus();
     }
 }
@@ -265,6 +268,7 @@ static bool wait_for_button_release_or_hold(uint32_t hold_ms = 3000)
     while (digitalRead(pin) == pressed_level) delay(5);
 
     if (hw_get_device_online() & HW_PMU_ONLINE) {
+        HwI2cLock i2c;
         instance.pmu.clearIrqStatus();
     }
     return held;

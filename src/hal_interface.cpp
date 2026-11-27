@@ -9,6 +9,9 @@
 #include "hal_interface.h"
 #include <math.h>
 #include <lvgl.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/event_groups.h>
 #include "core/Database.h"  
 #include "audio/startup_audio.h"
 #include "audio/notify_16k.h"
@@ -18,6 +21,44 @@
 #endif
 
 bool gps_force_sync_once = false;
+
+// ---------------------------------------------------------------------------
+//  I2C serialization
+// ---------------------------------------------------------------------------
+//  На одной шине Wire висят PMU, RTC, BMA423 и DRV2605. Доступ к ним идёт из
+//  loopTask (сенсор по IRQ, тач на Wire1, вибро), datacache (RTC/PMU/темп.),
+//  audio (POWER_SPEAK) и app-задач. Последовательности "записать адрес
+//  регистра -> прочитать данные" из разных задач перемешивались, что давало
+//  мусорные показания (напр. RTC 2040 года).
+//
+//  Рекурсивный мьютекс. loopTask держит его вокруг instance.loop(), где
+//  LilyGoLib сам читает сенсор/PMU по IRQ; UI-таймеры, которым нужен Wire,
+//  берут его точечно через HwI2cLock. Рекурсия нужна, потому что внутри
+//  уже захваченного мьютекса могут вызываться hw_*()-обёртки.
+// ---------------------------------------------------------------------------
+static SemaphoreHandle_t s_i2c_mux = nullptr;
+static SemaphoreHandle_t s_gps_mux = nullptr;   // hw_get_gps_info зовут 2 задачи
+
+void hw_i2c_begin()
+{
+    if (!s_i2c_mux) {
+        s_i2c_mux = xSemaphoreCreateRecursiveMutex();
+    }
+    if (!s_gps_mux) {
+        s_gps_mux = xSemaphoreCreateMutex();
+    }
+}
+
+void hw_i2c_lock()
+{
+    if (!s_i2c_mux) hw_i2c_begin();
+    if (s_i2c_mux) xSemaphoreTakeRecursive(s_i2c_mux, portMAX_DELAY);
+}
+
+void hw_i2c_unlock()
+{
+    if (s_i2c_mux) xSemaphoreGiveRecursive(s_i2c_mux);
+}
 
 #define NVS_NAME    "pager"
 static user_setting_params_t user_setting;
@@ -55,6 +96,7 @@ static TaskHandle_t          playerTaskHandler = NULL;
 static QueueHandle_t         playerQueue  = NULL;
 static EventGroupHandle_t    playerEvent = NULL;
 static bool                  pps_trigger = false;
+static volatile bool         s_audio_abort = false;   // прервать текущий звук
 
 #define PLAYER_PLAY                 _BV(0)
 #define PLAYER_END                  _BV(1)
@@ -209,8 +251,20 @@ size_t getArduinoLoopTaskStackSize(void)
 
 #include <mp3dec.h>
 
+#if defined(USING_PCM_AMPLIFIER)
+// PMU общий с RTC/BMA423: включаем/выключаем усилитель под I2C-мьютексом.
+static void audio_power(bool on)
+{
+    hw_i2c_lock();
+    instance.powerControl(POWER_SPEAK, on);
+    hw_i2c_unlock();
+}
+#endif
+
 static bool playMP3(uint8_t *src, size_t src_len)
 {
+    if (s_audio_abort) return false;
+
     int16_t outBuf[MAX_NCHAN * MAX_NGRAN * MAX_NSAMP];
     uint8_t *readPtr = NULL;
     int bytesAvailable = 0, err = 0, offset = 0;
@@ -238,7 +292,10 @@ static bool playMP3(uint8_t *src, size_t src_len)
         if (err) {
             log_e("Decode ERROR: %d", err);
             MP3FreeDecoder(decoder);
-            xEventGroupClearBits(playerEvent, PLAYER_RUNNING);
+#if defined(USING_PCM_AMPLIFIER)
+            audio_power(false);
+#endif
+            xEventGroupClearBits(playerEvent, PLAYER_RUNNING | PLAYER_PLAY | PLAYER_END);
             return false;
         } else {
             MP3GetLastFrameInfo(decoder, &frameInfo);
@@ -246,7 +303,7 @@ static bool playMP3(uint8_t *src, size_t src_len)
 
             if (!codec_begin) {
                 codec_begin = true;
-                instance.powerControl(POWER_SPEAK, true);
+                audio_power(true);
                 log_d("Start PCM Play...");
 #if  ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5,0,0)
                 printf("sample rate:%d bitPs:%d ch:%d\n", frameInfo.samprate, frameInfo.bitsPerSample, (i2s_channel_t)frameInfo.nChans);
@@ -276,12 +333,16 @@ static bool playMP3(uint8_t *src, size_t src_len)
 #endif
         }
 
-WAIT:
-        EventBits_t eventBits =  xEventGroupWaitBits(playerEvent, PLAYER_PLAY | PLAYER_END
-                                 , pdFALSE, pdFALSE, portMAX_DELAY);
+        if (s_audio_abort) break;
 
-        if (eventBits & PLAYER_END) {
-            // printf("TASK END\n");
+        EventBits_t eventBits = xEventGroupGetBits(playerEvent);
+        if (!(eventBits & PLAYER_PLAY)) {
+            // Пауза: ждём либо разрешение продолжить, либо прерывание.
+            eventBits = xEventGroupWaitBits(playerEvent, PLAYER_PLAY | PLAYER_END,
+                                            pdFALSE, pdFALSE, portMAX_DELAY);
+        }
+
+        if ((eventBits & PLAYER_END) || s_audio_abort) {
             break;
         }
 
@@ -291,7 +352,7 @@ WAIT:
     xEventGroupClearBits(playerEvent, PLAYER_RUNNING | PLAYER_PLAY | PLAYER_END);
 
 #if  defined(USING_PCM_AMPLIFIER)
-    instance.powerControl(POWER_SPEAK, false);
+    audio_power(false);
 #elif defined(USING_AUDIO_CODEC)
     if (HW_CODEC_ONLINE & hw_get_device_online()) {
         instance.codec.close();
@@ -381,6 +442,13 @@ static void playerTask(void *args)
         if (xQueueReceive(playerQueue, &params, portMAX_DELAY) != pdPASS) {
             continue;
         }
+
+        // Новое задание отменяет предыдущее и снимает флаг прерывания.
+        // Раньше это делал вызывающий поток, ожидая в busy-loop.
+        s_audio_abort = false;
+        xEventGroupClearBits(playerEvent, PLAYER_END);
+        xEventGroupSetBits(playerEvent, PLAYER_PLAY);
+
         switch (params.event) {
         case APP_EVENT_PLAY:
             Serial.printf("Event: filename:%s source:%d\n", params.filename, params.source_type);
@@ -401,6 +469,8 @@ static void playerTask(void *args)
         default:
             break;
         }
+
+        xEventGroupClearBits(playerEvent, PLAYER_RUNNING | PLAYER_PLAY | PLAYER_END);
     }
     playerTaskHandler = NULL;
     vTaskDelete(NULL);
@@ -615,7 +685,9 @@ static void ndef_event_callback(ndefTypeId id, void *data)
 bool hw_start_nfc_discovery()
 {
 #if  defined(USING_ST25R3916) && defined(ARDUINO)
+    hw_i2c_lock();
     instance.powerControl(POWER_NFC, true);
+    hw_i2c_unlock();
     return beginNFC(nrf_notify_callback, ndef_event_callback);
 #else
     return false;
@@ -626,7 +698,9 @@ void hw_stop_nfc_discovery()
 {
 #if  defined(USING_ST25R3916) && defined(ARDUINO)
     deinitNFC();
+    hw_i2c_lock();
     instance.powerControl(POWER_NFC, false);
+    hw_i2c_unlock();
 #endif
 }
 
@@ -643,19 +717,25 @@ bool hw_audio_init()
         return true;   // уже инициализировано
     }
 
-    playerQueue = xQueueCreate(4, sizeof(audio_params_t));
+    playerQueue = xQueueCreate(6, sizeof(audio_params_t));
     playerEvent = xEventGroupCreate();
     if (!playerQueue || !playerEvent) {
         Serial.println("[PLAY] audio init failed: no heap for queue/event");
         return false;
     }
 
-    BaseType_t ok = xTaskCreate(playerTask, "app/play",
-                                8 * 1024, NULL, 12, &playerTaskHandler);
+    // Приоритет 12 без привязки к ядру давал задаче право вытеснять
+    // loopTask во время декодирования MP3 — LVGL «дёргался» при каждом
+    // звуке. Держим audio на core 0 ниже UI-задач, I2S при этом успевает
+    // наполнять DMA-буфер.
+    BaseType_t ok = xTaskCreatePinnedToCore(playerTask, "app/play",
+                                8 * 1024, NULL, 5, &playerTaskHandler,
+                                /*core*/ 0);
     if (ok != pdPASS) {
         Serial.println("[PLAY] audio init failed: xTaskCreate");
         vQueueDelete(playerQueue);  playerQueue = nullptr;
         vEventGroupDelete(playerEvent); playerEvent = nullptr;
+        playerTaskHandler = nullptr;
         return false;
     }
 
@@ -695,25 +775,20 @@ void hw_init()
 
         if (lv_indev_get_type(drv) == LV_INDEV_TYPE_KEYPAD) {
 
-            instance.vibrator();
+            hw_feedback();
 
             audio_params_t params = {
                 .event = APP_EVENT_PLAY_KEY,
                 .filename = NULL
             };
-            xEventGroupClearBits(playerEvent, PLAYER_PLAY | PLAYER_END);
-            if (hw_player_running()) {
-                xEventGroupSetBits(playerEvent, PLAYER_END);
-                while (hw_player_running()) {
-                    delay(2);
-                }
-            }
-            xEventGroupSetBits(playerEvent, PLAYER_PLAY);
-            xQueueSend(playerQueue, &params, portMAX_DELAY);
+            // Раньше здесь был busy-wait до конца звука прямо в LVGL-колбэке.
+            s_audio_abort = true;
+            xEventGroupSetBits(playerEvent, PLAYER_END);
+            if (playerQueue) xQueueSend(playerQueue, &params, 0);
 
         } else {
 
-            instance.vibrator();
+            hw_feedback();
 
         }
     });
@@ -867,9 +942,9 @@ void hw_get_wifi_ssid(string &param)
 void hw_get_date_time(string &param)
 {
 #ifdef ARDUINO
-    struct tm timeinfo;
-    if (hw_get_device_online() & HW_RTC_ONLINE) {
-        instance.rtc.getDateTime(&timeinfo);
+    struct tm timeinfo{};
+    hw_get_date_time(timeinfo);
+    if (timeinfo.tm_year + 1900 >= 2024) {
         char datetime[128] = {0};
         snprintf(datetime, 128, "%04d/%02d/%02d %02d:%02d:%02d", timeinfo.tm_year + 1900, timeinfo.tm_mon + 1, timeinfo.tm_mday,
                  timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
@@ -895,11 +970,22 @@ void hw_get_date_time(string &param)
 
 void hw_get_date_time(struct tm &timeinfo)
 {
+    timeinfo = {};
 #ifdef ARDUINO
+    hw_i2c_lock();
     if (hw_get_device_online() & HW_RTC_ONLINE) {
         instance.rtc.getDateTime(&timeinfo);
-    } else {
-        timeinfo = {0};
+    }
+    hw_i2c_unlock();
+
+    // PCF8563 после потери питания может отдать мусор (в логах встречался
+    // 2040-06-05). Такую дату нельзя пускать в бизнес-логику: она ломает
+    // счётчик шагов и заставляет систему жить «в будущем».
+    int y = timeinfo.tm_year + 1900;
+    if (y < 2024 || y > 2035 ||
+        timeinfo.tm_mon < 0 || timeinfo.tm_mon > 11 ||
+        timeinfo.tm_mday < 1 || timeinfo.tm_mday > 31) {
+        timeinfo = {};
     }
 #else
     time_t now;
@@ -952,6 +1038,7 @@ int16_t hw_get_battery_voltage()
         return 0;
     }
 #elif defined(USING_PMU_MANAGE)
+    HwI2cLock i2c;
     return instance.pmu.getBattVoltage();
 #else
     return 0;
@@ -1015,6 +1102,18 @@ void hw_gps_detach_pps()
 bool hw_get_gps_info(gps_params_t &param)
 {
 #ifdef ARDUINO
+    // GPS-парсер TinyGPS не потокобезопасен: gpslog-задача (core 0) и
+    // ручная синхронизация времени из настроек (bg-worker) должны
+    // обращаться к UART по очереди.
+    if (!s_gps_mux) s_gps_mux = xSemaphoreCreateMutex();
+    struct GpsLock {
+        SemaphoreHandle_t m;
+        explicit GpsLock(SemaphoreHandle_t m) : m(m) {
+            if (m) xSemaphoreTake(m, portMAX_DELAY);
+        }
+        ~GpsLock() { if (m) xSemaphoreGive(m); }
+    } gps_lock(s_gps_mux);
+
     auto& cfg = Database::inst().config();
     if(!cfg.gps_on) {
         return false;
@@ -1066,8 +1165,10 @@ bool hw_get_gps_info(gps_params_t &param)
             struct tm local;
             gmtime_r(&t, &local);
             if (hw_get_device_online() & HW_RTC_ONLINE) {
+                hw_i2c_lock();
                 instance.rtc.setDateTime(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min, local.tm_sec);
                 instance.rtc.hwClockRead();
+                hw_i2c_unlock();
                 Serial.printf("[GPS] RTC <= %04d-%02d-%02d %02d:%02d:%02d (tz=%d min)\n",
                             local.tm_year + 1900, local.tm_mon + 1, local.tm_mday,
                             local.tm_hour, local.tm_min, local.tm_sec,
@@ -1410,25 +1511,25 @@ void hw_set_sd_music_play(audio_source_type_t source_type, const char *filename)
         .filename = filename,
         .source_type = source_type
     };
-    xEventGroupClearBits(playerEvent, PLAYER_PLAY | PLAYER_END);
-    if (hw_player_running()) {
-        xEventGroupSetBits(playerEvent, PLAYER_END);
-        while (hw_player_running()) delay(2);
+
+    // Не ждём окончания текущего трека в UI-потоке: просим audio-задачу
+    // прерваться и ставим новое задание. Задача сама сбросит флаг.
+    s_audio_abort = true;
+    xEventGroupSetBits(playerEvent, PLAYER_END);
+
+    if (xQueueSend(playerQueue, &params, 0) != pdPASS) {
+        Serial.println("[PLAY] queue full - play request dropped");
     }
-    xEventGroupSetBits(playerEvent, PLAYER_PLAY);
-    xQueueSend(playerQueue, &params, portMAX_DELAY);
 #endif
 }
 
 void hw_set_play_stop()
 {
 #ifdef ARDUINO
-    if (!playerEvent) return;                       // ← вот этой строки не хватало
-    xEventGroupClearBits(playerEvent, PLAYER_PLAY | PLAYER_END);
-    if (hw_player_running()) {
-        xEventGroupSetBits(playerEvent, PLAYER_END);
-        while (hw_player_running()) delay(2);
-    }
+    if (!playerEvent) return;
+    s_audio_abort = true;
+    xEventGroupSetBits(playerEvent, PLAYER_END);
+    xEventGroupClearBits(playerEvent, PLAYER_PLAY);
 #endif
 }
 
@@ -1486,10 +1587,13 @@ void hw_shutdown()
 {
 #ifdef ARDUINO
     instance.decrementBrightness(0, 5, false);
-#if defined(USING_PPM_MANAGE)
+#if defined(USING_PPM_MANAGE) || defined(USING_PMU_MANAGE)
+    HwI2cLock i2c;
+  #if defined(USING_PPM_MANAGE)
     instance.ppm.shutdown();
-#elif defined(USING_PMU_MANAGE)
+  #else
     instance.pmu.shutdown();
+  #endif
 #endif
 #endif
 }
@@ -1497,7 +1601,10 @@ void hw_shutdown()
 void hw_sleep()
 {
 #ifdef ARDUINO
-    vTaskDelete(playerTaskHandler);
+    if (playerTaskHandler) {
+        vTaskDelete(playerTaskHandler);
+        playerTaskHandler = nullptr;
+    }
 
 #ifdef USING_PDM_MICROPHONE
     instance.mic.end();
@@ -1666,6 +1773,7 @@ uint16_t hw_set_charger_current_level(uint8_t level)
 void hw_get_monitor_params(monitor_params_t &params)
 {
 #ifdef ARDUINO
+    HwI2cLock lk;   // PMU/гейдж сидят на общей шине Wire
     memset(&params, 0, sizeof(monitor_params_t));
 
 #if defined(USING_PPM_MANAGE)
@@ -1749,6 +1857,7 @@ void hw_get_imu_params(imu_params_t &params)
     }
 #elif defined(USING_BMA423_SENSOR)
     if (hw_get_device_online() & HW_BMA423_ONLINE) {
+        HwI2cLock i2c;
         params.orientation = instance.sensor.direction();
     }
 #endif // SENSOR
@@ -1942,7 +2051,23 @@ void hw_set_keyboard_read_callback(void(*read)(int state, char &c))
 void hw_feedback()
 {
 #ifdef ARDUINO
+    hw_i2c_lock();
     instance.vibrator();
+    hw_i2c_unlock();
+#endif
+}
+
+bool hw_get_temperature(float &celsius)
+{
+#if defined(ARDUINO) && defined(USING_BMA423_SENSOR)
+    if (!(hw_get_device_online() & HW_BMA423_ONLINE)) return false;
+    hw_i2c_lock();
+    celsius = instance.sensor.getTemperature(SensorBMA423::TEMP_DEG);
+    hw_i2c_unlock();
+    return true;
+#else
+    (void)celsius;
+    return false;
 #endif
 }
 
@@ -2403,13 +2528,33 @@ static bool playWAV(uint8_t* src, size_t src_len)
                   w.channels, w.sample_rate, w.bits_per_sample,
                   (unsigned)w.data_size);
 
+    xEventGroupSetBits(playerEvent, PLAYER_RUNNING);
+
 #if defined(USING_PCM_AMPLIFIER)
-    instance.powerControl(POWER_SPEAK, true);
+    audio_power(true);
     instance.player.configureTX(w.sample_rate,
                             I2S_DATA_BIT_WIDTH_16BIT,
                             (i2s_slot_mode_t)w.channels);
-    instance.player.write(src + w.data_offset, w.data_size);
-    instance.powerControl(POWER_SPEAK, false);
+    {
+        // Пишем кусками, чтобы можно было прервать звук (STOP / новый трек),
+        // а не блокировать audio-задачу на всю длину WAV.
+        constexpr size_t CHUNK = 4096;
+        size_t off = w.data_offset, left = w.data_size;
+        while (left > 0 && !s_audio_abort) {
+            if (!(xEventGroupGetBits(playerEvent) & PLAYER_PLAY)) {
+                EventBits_t bits = xEventGroupWaitBits(
+                    playerEvent, PLAYER_PLAY | PLAYER_END,
+                    pdFALSE, pdFALSE, portMAX_DELAY);
+                if ((bits & PLAYER_END) || s_audio_abort) break;
+            }
+            size_t n = left < CHUNK ? left : CHUNK;
+            instance.player.write(src + off, n);
+            off  += n;
+            left -= n;
+        }
+    }
+    audio_power(false);
+    xEventGroupClearBits(playerEvent, PLAYER_RUNNING | PLAYER_PLAY | PLAYER_END);
     return true;
 #elif defined(USING_AUDIO_CODEC)
     if (!(HW_CODEC_ONLINE & hw_get_device_online())) return false;
@@ -2419,15 +2564,17 @@ static bool playWAV(uint8_t* src, size_t src_len)
 
     constexpr size_t CHUNK = 4096;
     size_t off = w.data_offset, left = w.data_size;
-    while (left > 0) {
+    while (left > 0 && !s_audio_abort) {
         size_t n = left < CHUNK ? left : CHUNK;
         instance.codec.write(src + off, n);
         off  += n;
         left -= n;
     }
     instance.codec.close();
+    xEventGroupClearBits(playerEvent, PLAYER_RUNNING | PLAYER_PLAY | PLAYER_END);
     return true;
 #else
+    xEventGroupClearBits(playerEvent, PLAYER_RUNNING | PLAYER_PLAY | PLAYER_END);
     return false;
 #endif
 }

@@ -189,6 +189,7 @@ private:
             apptask_run_detached([]() {
                 gps_params_t p{};
                 hw_get_gps_info(p);            // получаем фикс
+                HwI2cLock i2c;
                 instance.powerControl(POWER_GPS, false);   // гасим LDO GPS
             });
             ui_msg_pop_up("GPS", "Time sync requested — wait for fix");
@@ -263,6 +264,7 @@ private:
         static const char* chg_states[] = {
             "Tri", "Pre", "CC", "CV", "Done", "None"
         };
+        HwI2cLock i2c;   // PMU на общей шине Wire
         bool    chg  = instance.pmu.isCharging();
         bool    dis  = instance.pmu.isDischarge();
         bool    vbus = instance.pmu.isVbusIn();

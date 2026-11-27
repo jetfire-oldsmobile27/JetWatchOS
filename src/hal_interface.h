@@ -391,8 +391,39 @@ void hw_get_date_time(string &param);
  * @brief Get the current date and time as a struct tm.
  *
  * @param timeinfo A reference to a struct tm where the date and time will be stored.
+ *                 Zeroed if the RTC is absent or returns an implausible date.
  */
 void hw_get_date_time(struct tm &timeinfo);
+
+/**
+ * @brief Serialize access to the shared I2C bus (Wire: PMU/RTC/BMA423/DRV).
+ *
+ * Every task that talks to those chips must hold this (recursive) lock.
+ * The main loop holds it around instance.loop() and lv_task_handler(), so
+ * all library-internal I2C accesses are covered as well.
+ */
+void hw_i2c_begin();
+void hw_i2c_lock();
+void hw_i2c_unlock();
+
+/**
+ * @brief RAII-обёртка над hw_i2c_lock()/hw_i2c_unlock().
+ *
+ * Используйте в любом месте, где код напрямую обращается к instance.pmu/rtc/
+ * sensor (минуя hw_*()-обёртки), например в UI-таймерах.
+ */
+struct HwI2cLock {
+    HwI2cLock()  { hw_i2c_lock(); }
+    ~HwI2cLock() { hw_i2c_unlock(); }
+    HwI2cLock(const HwI2cLock&) = delete;
+    HwI2cLock& operator=(const HwI2cLock&) = delete;
+};
+
+/**
+ * @brief Read BMA423 die temperature (thread-safe).
+ * @return false if the sensor is not available.
+ */
+bool hw_get_temperature(float &celsius);
 
 /**
  * @brief Get the current WiFi status.
