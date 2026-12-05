@@ -11,6 +11,7 @@
 #include "gfx/jet.h"
 #include "gfx/jet_fonts.h"
 #include "ble_service.h"
+#include "steps_service.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -438,7 +439,9 @@ static void draw_app_row(int i, float y, float a, bool pressed) {
   const float sc = bw > 136 ? 136.0f / bw : 1.0f;
   jet_text(jet_font_24, d.name, 68, y + 9 + (jet_font_24.line - jet_font_24.line * sc) * 0.5f,
            C_TEXT, a, 0, bg, sc);
-  jet_text(jet_font_12, d.sub, 68, y + 42, C_TEXT2, a, 0, bg);
+  char sub[40];
+  if (i == 1) snprintf(sub, sizeof(sub), "%lu из 10 000", (unsigned long)steps_today());
+  jet_text(jet_font_12, i == 1 ? sub : d.sub, 68, y + 42, C_TEXT2, a, 0, bg);
   // шеврон внутри плитки, а не на самой кромке
   jet_line(220, y + 26, 226, y + 32, 1.8f, C_TEXT3, a);
   jet_line(226, y + 32, 220, y + 38, 1.8f, C_TEXT3, a);
@@ -901,6 +904,14 @@ static void detail_update(float dt) {
       }
     }
   }
+  if (detail_app == 1) {
+    static uint32_t last_steps;
+    const uint32_t n = steps_today();
+    if (n != last_steps) {
+      last_steps = n;
+      jet_damage(10, 80, 230, 240);
+    }
+  }
   if (detail_app == 3) {
     if (timer_run) {
       stopwatch += dt;
@@ -1175,6 +1186,7 @@ void setup() {
     Serial.println("jet_begin failed");
   }
   time_init();
+  steps_begin();
   clock_update();
   memcpy(clock_str, fresh_clock, 5);
   memcpy(clock_old, fresh_clock, 5);
@@ -1288,6 +1300,7 @@ void loop() {
     else ble_ui_unpair();
     jet_damage(0, 64, JET_W - 1, JET_H - 1);
   }
+  steps_tick();
   ble_service_tick();
   ble_service_poll();
   jet_loop();

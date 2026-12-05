@@ -436,6 +436,10 @@ int jet_touch_samples(JetTouchSample *out, int max) {
   return jt_samples(out, max);
 }
 
+void *jet_i2c_bus() {
+  return pmu_bus;
+}
+
 bool jet_rtc_now(int &year, int &mon, int &day, int &hour, int &min, int &sec) {
   return jpmu_rtc(year, mon, day, hour, min, sec);
 }

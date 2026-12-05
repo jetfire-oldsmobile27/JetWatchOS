@@ -1,0 +1,9 @@
+// steps_service.h — шагомер BMA423: сегодняшние шаги и история по дням.
+#pragma once
+#include <stdint.h>
+
+bool steps_begin();        // при старте: датчик + загрузка из NVS
+void steps_tick();         // из loop(): раз в 500 мс читает счётчик
+uint32_t steps_today();
+// История для BLE: до max дней, свежие первыми. Возвращает число записей.
+int steps_history(int32_t *day_keys, uint32_t *counts, int max);

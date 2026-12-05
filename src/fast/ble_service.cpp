@@ -8,6 +8,8 @@
 #include <sys/time.h>
 
 #include "gfx/jet.h"
+#include "steps_service.h"
+#include <time.h>
 
 #define BLE_NAME "TWatchS3"
 #define BLE_SERVICE "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
@@ -256,9 +258,27 @@ static void handle_line(const char *s) {
     JsonDocument r;
     reply(r, id, true);
   } else if (!strcmp(cmd, "steps")) {
+    int32_t keys[7];
+    uint32_t counts[7];
+    const int n = steps_history(keys, counts, 7);
     JsonDocument r;
-    JsonArray days = r["days"].to<JsonArray>();
-    (void)days;
+    JsonArray arr = r["days"].to<JsonArray>();
+    for (int i = 0; i < n; i++) {
+      const int y = keys[i] / 400, yd = keys[i] % 400;
+      struct tm t = {};
+      t.tm_year = y - 1900;
+      t.tm_mon = 0;
+      t.tm_mday = 1 + yd;
+      t.tm_hour = 12;
+      const time_t tt = mktime(&t);
+      struct tm o;
+      localtime_r(&tt, &o);
+      char ymd[16];
+      snprintf(ymd, sizeof(ymd), "%04d-%02d-%02d", o.tm_year + 1900, o.tm_mon + 1, o.tm_mday);
+      JsonObject d2 = arr.add<JsonObject>();
+      d2["ymd"] = ymd;
+      d2["steps"] = counts[i];
+    }
     reply(r, id, true);
   } else {
     JsonDocument r;
