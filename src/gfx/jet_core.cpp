@@ -128,6 +128,11 @@ static void finger_now(float &x, float &y, float &vx, float &vy, bool &raw) {
     x = s[j].x + (s[j - 1].x - s[j].x) * u;
     y = s[j].y + (s[j - 1].y - s[j].y) * u;
   }
+  // экстраполяция по скорости может вынести палец за экран — прижимаем
+  if (x < 0) x = 0;
+  else if (x > JET_W - 1) x = JET_W - 1;
+  if (y < 0) y = 0;
+  else if (y > JET_H - 1) y = JET_H - 1;
 }
 
 void jet_finger_update() {
@@ -249,8 +254,6 @@ static void frame_task_body(void *) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     const uint32_t t0 = jet_us();
     jet_finger_update();
-    if (jet_finger.pressed) JET_LOG("touch down %.0f,%.0f\n", jet_finger.x, jet_finger.y);
-    if (jet_finger.released) JET_LOG("touch up %.0f,%.0f tap %d drag %d\n", jet_finger.x, jet_finger.y, jet_finger.tap, jet_finger.dragging);
     if (m_update) m_update(1.0f / 60.0f);
     if (!jet_has_damage()) {
       if (jet_ms() - stat_at > 5000) {

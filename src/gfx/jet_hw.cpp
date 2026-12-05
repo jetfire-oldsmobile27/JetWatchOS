@@ -186,8 +186,11 @@ static void backlight(uint8_t level) {
   ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
 }
 
+#define DISP_Y_OFFSET 80  // видимая область 240x240 в памяти 240x320 ST7789
+
 void jd_window(int x0, int y, int w, int rows) {
   if (w <= 0 || rows <= 0) return;
+  y += DISP_Y_OFFSET;
   const int x1 = x0 + w - 1, y1 = y + rows - 1;
   const uint8_t ca[4] = {(uint8_t)(x0 >> 8), (uint8_t)x0, (uint8_t)(x1 >> 8), (uint8_t)x1};
   const uint8_t ra[4] = {(uint8_t)(y >> 8), (uint8_t)y, (uint8_t)(y1 >> 8), (uint8_t)y1};
@@ -247,7 +250,7 @@ void jd_begin(uint8_t brightness) {
   const uint8_t b2[] = {0x1F, 0x1F, 0x00, 0x33, 0x33};
   cmd_data(0xB2, b2, sizeof(b2));
   cmd1(0x35, 0x00);  // TE on
-  cmd1(0x36, 0x40);  // MADCTL: MX — так панель ориентирована на этом корпусе
+  cmd1(0x36, 0xC0);  // MADCTL: MX|MY — так панель стоит в корпусе (как в LilyGoLib)
   cmd1(0x3A, 0x55);  // 16 бит/пиксель
   cmd1(0xB7, 0x00);
   cmd1(0xBB, 0x36);

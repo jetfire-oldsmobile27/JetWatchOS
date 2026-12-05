@@ -665,6 +665,8 @@ static void time_init() {
 
 void setup() {
   Serial.begin(115200);
+  // Не блокировать кадры, если порт никто не читает: логи — по остаточному принципу.
+  Serial.setTxTimeoutMs(0);
   delay(150);
   Serial.println("\nJetWatch fast UI (hw-refactor)");
   roll_init();
