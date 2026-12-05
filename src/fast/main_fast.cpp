@@ -10,6 +10,7 @@
 // Переходы — слайд + затухание, кадры 60 Гц, в покое кадры не рисуются.
 #include "gfx/jet.h"
 #include "gfx/jet_fonts.h"
+#include "ble_service.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -311,19 +312,12 @@ static uint8_t pl_vol = 60;
 static bool pl_like[PL_N];
 static int pl_last_sec = -1;
 
-// ---------------- Bluetooth / телефон: состояние (радио подключим следующим шагом) ----------------
-static int bt_state;          // 0 — выключен, 1 — ищем телефон, 2 — подключён
-static float bt_left = 120;   // секунд окна поиска
-static uint32_t bt_sure_at;   // первое нажатие «Отключить»: до этого момента второе подтверждает
+// ---------------- Bluetooth / телефон ----------------
+static uint32_t bt_sure_at;  // первое нажатие «Отключить»: до этого момента второе подтверждает
 static bool bt_unpair_armed;
+static int bt_last_state = -1;
+static volatile int bt_req;  // 1 — включить, 2 — отмена, 3 — отключить (выполняется из loop)
 
-static void bt_set_state(int st) {
-  bt_state = st;
-  bt_unpair_armed = false;
-  bt_sure_at = 0;
-  if (st == 1) bt_left = 120;
-  jet_damage(0, 64, JET_W - 1, JET_H - 1);
-}
 static uint8_t battery_pct = 100;
 static uint32_t battery_at;
 
@@ -639,13 +633,14 @@ static void draw_phone_button(float dy, float a, const char *label, uint32_t fil
 
 static void draw_detail_phone(float a, float dy) {
   // шапка рисуется в draw_detail; тут — состояние
-  if (bt_state == 0) {
+  const int st = ble_ui_state();
+  if (st == 0) {
     jet_circle(120, 112 + dy, 32, 0x1A1A1D, a);
     draw_bt_rune(120, 112 + dy, 1.7f, C_TEXT3, a);
     jet_text(jet_font_16, "Bluetooth выключен", 120, 158 + dy, C_TEXT, a, 1, 0);
     jet_text(jet_font_12, "Подключите часы к телефону", 120, 178 + dy, C_TEXT2, a, 1, 0);
     draw_phone_button(dy, a, "Включить", C_BLUE, 0x081A2E);
-  } else if (bt_state == 1) {
+  } else if (st == 1) {
     static const char *STEPS[3] = {"Включите Bluetooth", "Откройте приложение", "Нажмите Pair"};
     for (int i = 0; i < 3; i++) {
       const float y = 82 + 28 * i + dy;
@@ -663,7 +658,7 @@ static void draw_detail_phone(float a, float dy) {
       jet_text(jet_font_16, STEPS[i], 70, y - jet_text_mid(jet_font_16, STEPS[i]) * ssc,
                done ? C_TEXT2 : C_TEXT, a, 0, 0, ssc);
     }
-    const float left = bt_left < 0 ? 0 : bt_left;
+    const float left = (float)ble_ui_left_s();
     const float k = 1.0f - left / 120.0f;
     jet_rrect(30, 166 + dy, 210, 172 + dy, 3, 0x26262C, a);
     jet_rrect(30, 166 + dy, 30 + 180 * k, 172 + dy, 3, C_BLUE, a);
@@ -676,7 +671,13 @@ static void draw_detail_phone(float a, float dy) {
     jet_line(108, 100 + dy, 116, 108 + dy, 2.6f, 0x06210F, a);
     jet_line(116, 108 + dy, 134, 90 + dy, 2.6f, 0x06210F, a);
     jet_text(jet_font_16, "Телефон подключён", 120, 150 + dy, C_TEXT, a, 1, 0);
-    jet_text(jet_font_12, "iPhone - только что", 120, 170 + dy, C_TEXT2, a, 1, 0);
+    const int since = ble_ui_since_s();
+    char line[40];
+    if (since < 0) snprintf(line, sizeof(line), "Ожидание телефона");
+    else if (since < 5) snprintf(line, sizeof(line), "Обновлено только что");
+    else if (since < 60) snprintf(line, sizeof(line), "Обновлено %d с назад", since);
+    else snprintf(line, sizeof(line), "Обновлено %d мин назад", since / 60);
+    jet_text(jet_font_12, line, 120, 170 + dy, C_TEXT2, a, 1, 0);
     if (bt_unpair_armed) draw_phone_button(dy, a, "Ещё раз", 0x8B1E1E, 0xFFFFFF);
     else draw_phone_button(dy, a, "Отключить", 0x222227, 0xFF8A80);
   }
@@ -874,13 +875,20 @@ static void detail_update(float dt) {
     }
   }
   if (detail_app == 5) {
-    if (bt_state == 1) {
-      bt_left -= dt;
-      if (bt_left <= 0) {
-        bt_left = 0;
-        bt_set_state(0);
-      } else {
-        jet_damage(28, 160, 212, 192);
+    const int st = ble_ui_state();
+    if (st != bt_last_state) {
+      bt_last_state = st;
+      bt_unpair_armed = false;
+      jet_damage(0, 64, JET_W - 1, JET_H - 1);
+    }
+    if (st == 1) {
+      jet_damage(28, 160, 212, 192);  // полоса окна и «осталось»
+    } else if (st == 2) {
+      static int last_since = -1;
+      const int since = ble_ui_since_s();
+      if (since != last_since) {
+        last_since = since;
+        jet_damage(20, 160, 220, 186);  // «обновлено …»
       }
     }
     if (bt_unpair_armed && jet_ms() - bt_sure_at > 3000) {
@@ -950,12 +958,13 @@ static void detail_update(float dt) {
       jet_damage(80, 180, 160, 239);
     }
     if (detail_app == 5 && x > 28 && x < 212 && y > 194 && y < 232) {
-      if (bt_state == 0) {
-        bt_set_state(1);
-      } else if (bt_state == 1) {
-        bt_set_state(0);
+      const int st = ble_ui_state();
+      if (st == 0) {
+        bt_req = 1;
+      } else if (st == 1) {
+        bt_req = 2;
       } else if (bt_unpair_armed) {
-        bt_set_state(0);
+        bt_req = 3;
       } else {
         bt_unpair_armed = true;
         bt_sure_at = jet_ms();
@@ -1118,14 +1127,32 @@ void setup() {
 //   !+ / !- — яркость, !p — погасить/включить экран, !x — полный кадр каждый тик
 static void serial_cmd() {
   static bool armed;
+  static bool dbg_mode;
+  static char dbg[256];
+  static int dbg_n;
   while (Serial.available()) {
     const int c = Serial.read();
+    if (dbg_mode) {
+      if (c == '\n' || c == '\r') {
+        dbg[dbg_n] = 0;
+        if (dbg_n) ble_debug_line(dbg);
+        dbg_n = 0;
+        dbg_mode = false;
+      } else if (dbg_n < (int)sizeof(dbg) - 1) {
+        dbg[dbg_n++] = (char)c;
+      }
+      continue;
+    }
     if (!armed) {
       armed = c == '!';
       continue;
     }
     armed = false;
     switch (c) {
+      case 'j':
+        dbg_mode = true;
+        dbg_n = 0;
+        break;
       case 'f': go(SC_FACE); break;
       case 'l': go(SC_LIST); break;
       case 's': open_app(1); break;
@@ -1147,8 +1174,9 @@ static void serial_cmd() {
         jet_display_on(!jet_display_is_on());
         break;
       case 'b':
-        bt_set_state((bt_state + 1) % 3);
-        JET_LOG("bt ui state %d\n", bt_state);
+        if (ble_ui_state() == BLE_UI_OFF) ble_ui_pair();
+        else ble_ui_cancel();
+        JET_LOG("bt state %d\n", ble_ui_state());
         break;
       case 'x':
         force_full = !force_full;
@@ -1186,5 +1214,15 @@ static void serial_cmd() {
 
 void loop() {
   serial_cmd();
+  if (bt_req) {
+    const int r = bt_req;
+    bt_req = 0;
+    if (r == 1) ble_ui_pair();
+    else if (r == 2) ble_ui_cancel();
+    else ble_ui_unpair();
+    jet_damage(0, 64, JET_W - 1, JET_H - 1);
+  }
+  ble_service_tick();
+  ble_service_poll();
   jet_loop();
 }

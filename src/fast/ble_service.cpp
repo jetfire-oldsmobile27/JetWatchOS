@@ -1,0 +1,250 @@
+// ble_service.cpp — NimBLE + Nordic UART + JSON-протокол (совместим с JetWatchApp).
+#include "ble_service.h"
+
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <NimBLEDevice.h>
+#include <esp_heap_caps.h>
+#include <sys/time.h>
+
+#include "gfx/jet.h"
+
+#define BLE_NAME "TWatchS3"
+#define BLE_SERVICE "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+#define BLE_RX "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
+#define BLE_TX "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
+#define BLE_PAIR_S 120
+#define BLE_LINE 256
+
+static NimBLEServer *s_srv;
+static NimBLECharacteristic *s_rx, *s_tx;
+static bool s_inited;
+static volatile int s_state = BLE_UI_OFF;
+static volatile uint32_t s_deadline;    // конец окна поиска (millis)
+static volatile uint32_t s_last_seen;   // последний пакет/подключение
+static volatile bool s_user_stop = true;
+static volatile uint32_t s_restart_at;  // перезапустить рекламу после разрыва
+
+struct BleLine {
+  char s[BLE_LINE];
+};
+static QueueHandle_t s_q;
+static bool s_dbg_serial;
+
+static void handle_line(const char *s);
+
+static void send_json(JsonDocument &d) {
+  char out[300];
+  const size_t n = serializeJson(d, out, sizeof(out));
+  if (!n || n + 2 > sizeof(out)) return;
+  out[n] = '\n';
+  out[n + 1] = 0;
+  if (s_dbg_serial) {
+    Serial.write((const uint8_t *)out, n + 1);
+    return;
+  }
+  if (!s_tx || s_state != BLE_UI_CONNECTED) return;
+  s_tx->setValue((const uint8_t *)out, n + 1);
+  s_tx->notify();
+}
+
+class SrvCB : public NimBLEServerCallbacks {
+  void onConnect(NimBLEServer *srv, NimBLEConnInfo &info) override {
+    NimBLEDevice::stopAdvertising();
+    s_state = BLE_UI_CONNECTED;
+    s_last_seen = millis();
+    s_deadline = 0;
+    JET_LOG("ble: connected %s\n", info.getAddress().toString().c_str());
+  }
+  void onDisconnect(NimBLEServer *srv, NimBLEConnInfo &info, int reason) override {
+    JET_LOG("ble: disconnected reason=%d\n", reason);
+    if (s_user_stop) {
+      s_state = BLE_UI_OFF;
+      return;
+    }
+    s_state = BLE_UI_LOOKING;
+    s_deadline = millis() + BLE_PAIR_S * 1000;
+    s_restart_at = millis() + 300;  // из колбэка стека — только флаг
+  }
+};
+
+class RxCB : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic *c, NimBLEConnInfo &info) override {
+    std::string v = c->getValue();
+    s_last_seen = millis();
+    if (!s_q) return;
+    static char line[BLE_LINE];
+    static size_t n;
+    for (char ch : v) {
+      if (ch == '\n' || ch == '\r') {
+        if (n) {
+          line[n] = 0;
+          BleLine l{};
+          strlcpy(l.s, line, sizeof(l.s));
+          xQueueSend(s_q, &l, 0);
+          n = 0;
+        }
+      } else if (n < sizeof(line) - 1) {
+        line[n++] = ch;
+      }
+    }
+  }
+};
+static SrvCB s_srv_cb;
+static RxCB s_rx_cb;
+
+static bool ble_init() {
+  if (s_inited) return true;
+  if (!s_q) s_q = xQueueCreate(6, sizeof(BleLine));
+  if (!s_q) return false;
+  NimBLEDevice::init(BLE_NAME);
+  NimBLEDevice::setMTU(247);
+  s_srv = NimBLEDevice::createServer();
+  if (!s_srv) return false;
+  s_srv->setCallbacks(&s_srv_cb);
+  auto *svc = s_srv->createService(BLE_SERVICE);
+  s_rx = svc->createCharacteristic(BLE_RX, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
+  s_tx = svc->createCharacteristic(BLE_TX, NIMBLE_PROPERTY::NOTIFY);
+  s_rx->setCallbacks(&s_rx_cb);
+  auto *adv = NimBLEDevice::getAdvertising();
+  adv->addServiceUUID(BLE_SERVICE);
+  adv->enableScanResponse(true);
+  adv->setAppearance(0x00C0);
+  adv->setMinInterval(160);
+  adv->setMaxInterval(320);
+  s_inited = true;
+  JET_LOG("ble: init, free internal %u KB\n", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
+  return true;
+}
+
+void ble_ui_pair() {
+  if (!ble_init()) return;
+  s_user_stop = false;
+  s_restart_at = 0;
+  NimBLEDevice::startAdvertising();
+  s_state = BLE_UI_LOOKING;
+  s_deadline = millis() + BLE_PAIR_S * 1000;
+  JET_LOG("ble: advertising as %s\n", BLE_NAME);
+}
+
+void ble_ui_cancel() {
+  if (!s_inited) return;
+  s_user_stop = true;
+  NimBLEDevice::stopAdvertising();
+  if (s_srv) {
+    auto peers = s_srv->getPeerDevices();
+    for (auto h : peers) s_srv->disconnect(h);
+  }
+  s_state = BLE_UI_OFF;
+  s_deadline = 0;
+}
+
+void ble_ui_unpair() {
+  if (!s_inited) return;
+  s_user_stop = true;
+  NimBLEDevice::stopAdvertising();
+  if (s_srv) {
+    auto peers = s_srv->getPeerDevices();
+    for (auto h : peers) s_srv->disconnect(h);
+  }
+  s_state = BLE_UI_OFF;
+  s_deadline = 0;
+}
+
+int ble_ui_state() { return s_state; }
+int ble_ui_left_s() {
+  if (s_state != BLE_UI_LOOKING || !s_deadline) return 0;
+  const int32_t d = (int32_t)(s_deadline - millis());
+  return d > 0 ? (d + 999) / 1000 : 0;
+}
+int ble_ui_since_s() {
+  if (!s_last_seen) return -1;
+  return (int32_t)(millis() - s_last_seen) / 1000;
+}
+
+void ble_service_tick() {
+  if (s_restart_at && (int32_t)(millis() - s_restart_at) >= 0) {
+    s_restart_at = 0;
+    if (!s_user_stop && s_state != BLE_UI_CONNECTED) NimBLEDevice::startAdvertising();
+  }
+  if (s_state == BLE_UI_LOOKING && s_deadline && (int32_t)(millis() - s_deadline) >= 0) {
+    JET_LOG("ble: pairing window expired\n");
+    ble_ui_cancel();
+  }
+}
+
+static void reply(JsonDocument &d, int id, bool ok) {
+  d["id"] = id;
+  d["ok"] = ok;
+  send_json(d);
+}
+
+static void handle_line(const char *s) {
+  JET_LOG("ble rx: %s\n", s);
+  JsonDocument d;
+  if (deserializeJson(d, s) != DeserializationError::Ok) {
+    JsonDocument r;
+    r["ok"] = false;
+    r["err"] = "json";
+    send_json(r);
+    return;
+  }
+  const int id = d["id"] | 0;
+  const char *cmd = d["cmd"] | "";
+  if (!cmd[0]) return;
+
+  if (!strcmp(cmd, "ping")) {
+    JsonDocument r;
+    r["fw"] = "1.0.0-fast";
+    const JetBattery b = jet_battery();
+    if (b.ok) r["batt"] = b.percent;
+    r["ps"] = false;
+    reply(r, id, true);
+  } else if (!strcmp(cmd, "brightness")) {
+    int v = d["v"] | -1;
+    if (v < 20) v = 20;
+    if (v > 255) v = 255;
+    jet_brightness((uint8_t)v);
+    JsonDocument r;
+    reply(r, id, true);
+  } else if (!strcmp(cmd, "time_sync")) {
+    const long long t = d["unix"] | 0LL;
+    if (t > 1735689600LL) {
+      const timeval tv = {(time_t)t, 0};
+      settimeofday(&tv, nullptr);
+    }
+    JsonDocument r;
+    reply(r, id, true);
+  } else if (!strcmp(cmd, "bt")) {
+    const bool on = d["on"] | true;
+    JsonDocument r;
+    reply(r, id, true);
+    if (on) ble_ui_pair();
+    else ble_ui_cancel();
+  } else if (!strcmp(cmd, "notify")) {
+    JET_LOG("ble: notify app=%s title=%s\n", (const char *)(d["app"] | ""), (const char *)(d["title"] | ""));
+    JsonDocument r;
+    reply(r, id, true);
+  } else if (!strcmp(cmd, "steps")) {
+    JsonDocument r;
+    JsonArray days = r["days"].to<JsonArray>();
+    (void)days;
+    reply(r, id, true);
+  } else {
+    JsonDocument r;
+    r["err"] = "unsupported";
+    reply(r, id, false);
+  }
+}
+
+void ble_debug_line(const char *json) {
+  s_dbg_serial = true;
+  handle_line(json);
+  s_dbg_serial = false;
+}
+
+void ble_service_poll() {
+  if (!s_q) return;
+  BleLine l;
+  while (xQueueReceive(s_q, &l, 0) == pdTRUE) handle_line(l.s);
+}
