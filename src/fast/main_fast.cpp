@@ -311,6 +311,30 @@ static uint32_t pl_vol_at;
 static uint8_t pl_vol = 60;
 static bool pl_like[PL_N];
 static int pl_last_sec = -1;
+static bool pl_remote;                 // играет телефон, метаданные пришли по BLE
+static char pl_rtitle[64];
+static char pl_rartist[64];
+static int pl_vol_sent = 60;
+
+static void ui_media_state(const char *title, const char *artist, bool playing, int vol, int vol_max) {
+  const char *t = title ? title : "";
+  const char *ar = artist ? artist : "";
+  if (strcmp(pl_rtitle, t)) {
+    pl_marq = 0;
+    pl_marq_wait = 1.5f;
+    pl_marq_track = -1;
+  }
+  strlcpy(pl_rtitle, t, sizeof(pl_rtitle));
+  strlcpy(pl_rartist, ar, sizeof(pl_rartist));
+  pl_remote = true;
+  music_play = playing;
+  if (vol_max > 0) {
+    int pct = (vol * 100 + vol_max / 2) / vol_max;
+    pl_vol = (uint8_t)(pct < 0 ? 0 : pct > 100 ? 100 : pct);
+    pl_vol_sent = pl_vol;
+  }
+  jet_damage_all();
+}
 
 // ---------------- Bluetooth / телефон ----------------
 static uint32_t bt_sure_at;  // первое нажатие «Отключить»: до этого момента второе подтверждает
@@ -545,7 +569,7 @@ static void draw_player_button(float dy, float a) {
   // кольцо прогресса: дорожка — быстрым кольцом, дуга — короткими отрезками
   const float RR = 50;
   jet_ring(cx, cy, RR, 3, 0, 0, PL_TRACK, a);
-  const float frac = jet_clamp01(PL_TRACKS[pl_track].len > 0 ? pl_pos / PL_TRACKS[pl_track].len : 0);
+  const float frac = pl_remote ? 0 : jet_clamp01(PL_TRACKS[pl_track].len > 0 ? pl_pos / PL_TRACKS[pl_track].len : 0);
   if (frac > 0.0005f) {
     const float a1 = frac * 6.2831853f;
     int n = (int)(a1 * RR / 2.0f);
@@ -562,34 +586,37 @@ static void draw_player_button(float dy, float a) {
 }
 
 static void draw_detail_music(float a, float dy) {
-  const PlTrack &tr = PL_TRACKS[pl_track];
+  const char *title = pl_remote ? pl_rtitle : PL_TRACKS[pl_track].title;
+  const char *artist = pl_remote ? pl_rartist : PL_TRACKS[pl_track].artist;
+  if (!title[0]) title = "Музыка";
   const float cx = 120;
   const float box_x0 = 58, box_x1 = 220, title_y = 34;
+  const int track_key = pl_remote ? -2 : pl_track;
 
   // название: слева от кнопки «назад», длинное — бегущей строкой
-  const int tw = jet_text_width(jet_font_24, tr.title);
-  const float top = title_y + dy - jet_text_mid(jet_font_24, tr.title);
+  const int tw = jet_text_width(jet_font_24, title);
+  const float top = title_y + dy - jet_text_mid(jet_font_24, title);
   if (tw <= (int)(box_x1 - box_x0)) {
-    if (pl_marq_track != pl_track) pl_marq = 0;
-    jet_text(jet_font_24, tr.title, box_x0, top, C_TEXT, a, 0, 0);
+    if (pl_marq_track != track_key) pl_marq = 0;
+    jet_text(jet_font_24, title, box_x0, top, C_TEXT, a, 0, 0);
   } else {
-    if (pl_marq_track != pl_track) pl_marq = 0, pl_marq_wait = 1.5f, pl_marq_track = pl_track;
+    if (pl_marq_track != track_key) pl_marq = 0, pl_marq_wait = 1.5f, pl_marq_track = track_key;
     jet_clip((int)box_x0, (int)(18 + dy), (int)box_x1, (int)(52 + dy));
-    jet_text(jet_font_24, tr.title, box_x0 - pl_marq, top, C_TEXT, a, 0, 0);
+    jet_text(jet_font_24, title, box_x0 - pl_marq, top, C_TEXT, a, 0, 0);
     jet_clip_clear();
   }
   // исполнитель — сжимаем под ширину, тоже слева
-  const int aw = jet_text_width(jet_font_16, tr.artist);
+  const int aw = jet_text_width(jet_font_16, artist);
   const float asc = aw > 160 ? 160.0f / aw : 1.0f;
-  const float atop = 56 + dy - jet_text_mid(jet_font_16, tr.artist) * asc;
-  jet_text(jet_font_16, tr.artist, box_x0, atop, C_TEXT2, a, 0, 0, asc);
+  const float atop = 56 + dy - jet_text_mid(jet_font_16, artist) * asc;
+  jet_text(jet_font_16, artist, box_x0, atop, C_TEXT2, a, 0, 0, asc);
 
   draw_player_button(dy, a);
 
-  if (!pl_vol_open) {
+  if (!pl_vol_open && !pl_remote) {
     char el[8], tot[8];
     fmt_time(el, sizeof(el), pl_pos);
-    fmt_time(tot, sizeof(tot), tr.len);
+    fmt_time(tot, sizeof(tot), PL_TRACKS[pl_track].len);
     jet_text(jet_font_12, el, 84, 186 + dy, C_TEXT3, a, 1, 0);
     jet_text(jet_font_12, tot, 156, 186 + dy, C_TEXT3, a, 1, 0);
   }
@@ -903,17 +930,22 @@ static void detail_update(float dt) {
     }
   }
   if (detail_app == 4) {
-    const PlTrack &tr = PL_TRACKS[pl_track];
+    if (!pl_remote) {
+      const PlTrack &tr = PL_TRACKS[pl_track];
+      if (music_play) {
+        pl_pos += dt;
+        if (pl_pos >= tr.len) {
+          pl_goto(pl_track + 1);
+          music_play = true;
+          jet_damage_all();
+        }
+      }
+    }
     if (music_play) {
-      pl_pos += dt;
-      if (pl_pos >= tr.len) {
-        pl_goto(pl_track + 1);
-        music_play = true;
-        jet_damage_all();
-      } else {
-        pl_wave += dt * 0.2094f;  // 36° за 3 с
-        // кнопка с волной и кольцо — самая заметная часть, но всего ~108x108
-        jet_damage(66, 72, 174, 182);
+      pl_wave += dt * 0.2094f;  // 36° за 3 с
+      // кнопка с волной и кольцо — самая заметная часть, но всего ~108x108
+      jet_damage(66, 72, 174, 182);
+      if (!pl_remote) {
         const int sec = (int)pl_pos;
         if (sec != pl_last_sec) {
           pl_last_sec = sec;
@@ -922,9 +954,12 @@ static void detail_update(float dt) {
       }
     }
     // бегущая строка названия
-    const int tw = jet_text_width(jet_font_24, tr.title);
+    const char *title = pl_remote ? pl_rtitle : PL_TRACKS[pl_track].title;
+    if (!title[0]) title = "Музыка";
+    const int track_key = pl_remote ? -2 : pl_track;
+    const int tw = jet_text_width(jet_font_24, title);
     if (tw > 162) {
-      if (pl_marq_track != pl_track) pl_marq = 0, pl_marq_wait = 1.5f, pl_marq_track = pl_track;
+      if (pl_marq_track != track_key) pl_marq = 0, pl_marq_wait = 1.5f, pl_marq_track = track_key;
       if (pl_marq_wait > 0) {
         pl_marq_wait -= dt;
       } else {
@@ -942,6 +977,15 @@ static void detail_update(float dt) {
       v = jet_clamp01(v);
       const uint8_t nv = (uint8_t)(v * 100.0f + 0.5f);
       if (nv != pl_vol) {
+        if (pl_remote) {
+          if ((int)nv >= pl_vol_sent + 4) {
+            ble_media_send("media_vol_up");
+            pl_vol_sent = nv;
+          } else if ((int)nv <= pl_vol_sent - 4) {
+            ble_media_send("media_vol_down");
+            pl_vol_sent = nv;
+          }
+        }
         pl_vol = nv;
         jet_damage(24, 146, 216, 196);
       }
@@ -986,7 +1030,11 @@ static void detail_update(float dt) {
       const bool in_panel = pl_vol_open && y > 150 && y < 194 && x > 28 && x < 212;
       if (in_panel) {
         // ползунок громкости: касание в полосе
-        pl_vol = (uint8_t)(jet_clamp01((x - 48) / 144.0f) * 100.0f + 0.5f);
+        const uint8_t nv = (uint8_t)(jet_clamp01((x - 48) / 144.0f) * 100.0f + 0.5f);
+        if (pl_remote && nv != pl_vol) {
+          ble_media_send(nv > pl_vol ? "media_vol_up" : "media_vol_down");
+        }
+        pl_vol = nv;
         pl_vol_at = jet_ms();
         jet_damage(24, 146, 216, 196);
       } else {
@@ -997,16 +1045,26 @@ static void detail_update(float dt) {
         }
         if (dx * dx + dyy * dyy < 50 * 50) {
           music_play = !music_play;
+          if (pl_remote) ble_media_send("media_play_pause");
           jet_damage(64, 70, 176, 182);
         } else if (near(76, 214, 24)) {
-          pl_goto(pl_track - 1);
-          jet_damage_all();
+          if (pl_remote) {
+            ble_media_send("media_prev");
+          } else {
+            pl_goto(pl_track - 1);
+            jet_damage_all();
+          }
         } else if (near(164, 214, 24)) {
-          pl_goto(pl_track + 1);
-          jet_damage_all();
+          if (pl_remote) {
+            ble_media_send("media_next");
+          } else {
+            pl_goto(pl_track + 1);
+            jet_damage_all();
+          }
         } else if (near(34, 214, 24)) {
           pl_vol_open = true;
           pl_vol_at = jet_ms();
+          pl_vol_sent = pl_vol;
           jet_damage(20, 146, 220, 196);
         } else if (near(206, 214, 24)) {
           pl_like[pl_track] = !pl_like[pl_track];
@@ -1123,6 +1181,7 @@ void setup() {
   date_str[0] = 0;
   clock_update();
   jet_damage_all();
+  ble_set_media_sink(ui_media_state);
   ble_ui_autostart();  // часы видны телефону сразу после загрузки
   JET_LOG("ui: ready, free heap %u, psram %u\n", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
 }

@@ -20,3 +20,8 @@ int ble_ui_since_s();  // секунд с последнего пакета/по
 void ble_service_tick();  // из loop(): таймауты, перезапуск рекламы
 void ble_service_poll();  // из loop(): разбор принятых строк
 void ble_debug_line(const char *json);  // прогнать строку протокола и ответить в USB-порт
+
+// Метаданные плеера от телефона (cmd media_state) и команды телефону
+typedef void (*BleMediaState)(const char *title, const char *artist, bool playing, int vol, int vol_max);
+void ble_set_media_sink(BleMediaState sink);
+void ble_media_send(const char *cmd);  // {"cmd":"media_play_pause"} и т.п.

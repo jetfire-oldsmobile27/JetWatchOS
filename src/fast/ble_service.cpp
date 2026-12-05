@@ -30,6 +30,7 @@ struct BleLine {
 };
 static QueueHandle_t s_q;
 static bool s_dbg_serial;
+static BleMediaState s_media_sink;
 
 static void handle_line(const char *s);
 
@@ -172,6 +173,20 @@ int ble_ui_since_s() {
   return (int32_t)(millis() - s_last_seen) / 1000;
 }
 
+void ble_set_media_sink(BleMediaState sink) {
+  s_media_sink = sink;
+}
+
+void ble_media_send(const char *cmd) {
+  if (!s_tx || s_state != BLE_UI_CONNECTED || !cmd) return;
+  JET_LOG("ble tx: %s\n", cmd);
+  char out[80];
+  const int n = snprintf(out, sizeof(out), "{\"cmd\":\"%s\"}\n", cmd);
+  if (n <= 0 || n >= (int)sizeof(out)) return;
+  s_tx->setValue((const uint8_t *)out, n);
+  s_tx->notify();
+}
+
 void ble_service_tick() {
   if (s_restart_at && (int32_t)(millis() - s_restart_at) >= 0) {
     s_restart_at = 0;
@@ -231,6 +246,11 @@ static void handle_line(const char *s) {
     reply(r, id, true);
     if (on) ble_ui_pair();
     else ble_ui_cancel();
+  } else if (!strcmp(cmd, "media_state")) {
+    if (s_media_sink)
+      s_media_sink(d["title"] | "", d["artist"] | "", d["playing"] | false, d["vol"] | 0, d["vol_max"] | 0);
+    JsonDocument r;
+    reply(r, id, true);
   } else if (!strcmp(cmd, "notify")) {
     JET_LOG("ble: notify app=%s title=%s\n", (const char *)(d["app"] | ""), (const char *)(d["title"] | ""));
     JsonDocument r;
