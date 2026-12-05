@@ -9,3 +9,4 @@ void haptics_click();    // короткий отклик на касание
 void haptics_tick();     // лёгкий тик при прокрутке списка
 void haptics_bump();     // край списка / смена экрана
 void haptics_notify();   // заметная вибрация уведомления
+void haptics_alarm();    // длинная сильная вибрация будильника

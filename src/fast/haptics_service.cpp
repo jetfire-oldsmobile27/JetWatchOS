@@ -87,3 +87,7 @@ void haptics_bump() {
 void haptics_notify() {
   play(1, true);  // Strong Click 100%
 }
+
+void haptics_alarm() {
+  play(47, true);  // Buzz 1 100% — длинная сильная вибрация
+}

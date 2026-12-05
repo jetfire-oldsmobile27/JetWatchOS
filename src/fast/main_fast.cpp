@@ -971,20 +971,58 @@ static void draw_detail_alarm(float a, float dy) {
 
 static uint32_t alarm_pulse_at;
 static bool alarm_ui_on;
+static float alarm_anim, alarm_in, alarm_beat;
+static bool alarm_static_ready;
+static uint32_t alarm_flash_until;
+static bool alarm_was_flash;
+
+#define ALARM_RAYS 24
+static float alarm_ray_prev[ALARM_RAYS];
+
+static inline float alarm_tip_len(int i) {
+  return (4.0f + 10.0f * (0.5f + 0.5f * sinf(alarm_anim * 3.2f + i * 0.8f)) + 8.0f * alarm_beat) * alarm_in;
+}
 
 static void draw_alarm_ring() {
   jet_clip_clear();
   jet_dim(1);
-  jet_clear(0, 0, JET_W - 1, JET_H - 1, 0);
+  const float cx = 120, cy = 110;
+  const float in = alarm_in;
+
+  if (!alarm_static_ready) {
+    jet_circle(cx, cy, 46, C_ACCENT, 0.06f * in);
+    for (int i = 0; i < ALARM_RAYS; i++) {
+      const float an = i * (6.2831853f / ALARM_RAYS);
+      const float s = sinf(an), c = cosf(an);
+      jet_line(cx + s * 104, cy - c * 104, cx + s * 88, cy - c * 88, 3.0f, C_ACCENT, 0.35f * in);
+    }
+    alarm_static_ready = true;
+  }
+
+  // живые кончики лучей
+  for (int i = 0; i < ALARM_RAYS; i++) {
+    const float an = i * (6.2831853f / ALARM_RAYS);
+    const float s = sinf(an), c = cosf(an);
+    const float tip = alarm_tip_len(i);
+    jet_line(cx + s * 88, cy - c * 88, cx + s * 82, cy - c * 82, 3.0f, C_ACCENT, 0.5f * in);
+    jet_line(cx + s * 82, cy - c * 82, cx + s * (82 - tip), cy - c * (82 - tip), 3.2f,
+             (i % 3 == 0) ? 0xFFB067 : 0xFFD3A8, (0.55f + 0.45f * alarm_beat) * in);
+  }
+
+  // время: в такт вибрации три раза мигает красным
   const uint16_t m = alarm_minutes();
   char t[8];
   snprintf(t, sizeof(t), "%02u:%02u", m / 60, m % 60);
-  text_mid(jet_font_60, t, 120, 96, C_TEXT, 1);
-  jet_text(jet_font_16, "Пора вставать", 120, 146, C_ACCENT, 1, 1, 0);
-  jet_circle(120, 178, 14, C_ACCENT, 0.22f);
-  jet_circle(120, 178, 6, C_ACCENT, 1);
-  jet_rrect(36, 202, 204, 236, 17, C_ACCENT, 1);
-  jet_text(jet_font_16, "Выключить", 120, 211, 0x2A1204, 1, 1, -1);
+  bool red = false;
+  if (alarm_flash_until > (uint32_t)jet_ms()) {
+    red = (((alarm_flash_until - (uint32_t)jet_ms()) / 90) & 1) == 0;
+  }
+  const float mid = jet_text_mid(jet_font_40, t);
+  jet_text(jet_font_40, t, 120, 92 - mid, red ? 0xFF453A : C_TEXT, in, 1, 0);
+
+  // кнопка — внутри круга, на месте бывшей подписи
+  jet_rrect(44, 136, 196, 176, 20, C_ACCENT, in);
+  jet_text(jet_font_16, "Выключить", 120, 147, 0x2A1204, in, 1, -1);
 }
 
 static void draw_detail(float a, float dy) {
@@ -1529,21 +1567,44 @@ static void update(float dt) {
     last_activity = jet_ms();
     if (!alarm_ui_on) {
       alarm_ui_on = true;
+      alarm_anim = 0;
+      alarm_in = 1;
+      alarm_beat = 1;
       alarm_pulse_at = 0;
+      alarm_flash_until = jet_ms() + 540;
+      alarm_static_ready = false;
+      for (int i = 0; i < ALARM_RAYS; i++) alarm_ray_prev[i] = 0;
+      haptics_alarm();
       jet_damage_all();
     }
-    static uint32_t alarm_redraw;
-    if (jet_ms() - alarm_redraw > 1000) {
-      alarm_redraw = jet_ms();
-      jet_damage_all();  // экран будильника всегда целый, даже если пришли из перехода
+    alarm_anim += dt;
+    alarm_in += (1.0f - alarm_in) * fminf(1.0f, dt * 7.0f);
+    alarm_beat *= expf(-dt * 3.2f);
+    const bool flash = alarm_flash_until > (uint32_t)jet_ms();
+    if (flash || alarm_was_flash) jet_damage(56, 64, 184, 122);
+    alarm_was_flash = flash;
+    for (int i = 0; i < ALARM_RAYS; i++) {
+      const float an = i * (6.2831853f / ALARM_RAYS);
+      const float len = alarm_tip_len(i);
+      const float mx = fmaxf(len, alarm_ray_prev[i]);
+      alarm_ray_prev[i] = len;
+      const float r0 = 89.0f, r1 = 82.0f - mx;
+      const int x0 = (int)(120 + sinf(an) * r1) - 6, x1 = (int)(120 + sinf(an) * r0) + 6;
+      const int y0 = (int)(110 - cosf(an) * r1) - 6, y1 = (int)(110 - cosf(an) * r0) + 6;
+      jet_damage(x0 < x1 ? x0 : x1, y0 < y1 ? y0 : y1, x0 > x1 ? x0 : x1, y0 > y1 ? y0 : y1);
     }
     if (jet_ms() - alarm_pulse_at > 1200) {
       alarm_pulse_at = jet_ms();
-      haptics_notify();
+      alarm_beat = 1;
+      alarm_flash_until = jet_ms() + 540;
+      haptics_alarm();
     }
-    if (jet_finger.tap && jet_finger.y > 196) {
+    if (jet_finger.tap && jet_finger.y > 132 && jet_finger.y < 180 && jet_finger.x > 40 && jet_finger.x < 200) {
       alarm_dismiss();
       alarm_ui_on = false;
+      alarm_anim = alarm_in = alarm_beat = 0;
+      alarm_static_ready = false;
+      alarm_was_flash = false;
       jet_damage_all();
     }
     return;
