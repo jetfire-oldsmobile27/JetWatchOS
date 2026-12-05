@@ -465,12 +465,19 @@ static void draw_list(float a, float dy) {
 
 static void draw_detail_steps(float a, float dy) {
   const float cx = 120, cy = 150 + dy;
+  const uint32_t n = steps_today();
+  const float p = jet_clamp01(n / 10000.0f);
   jet_ring(cx, cy, 66, 7, 0, 0, C_TRACK, a);
-  jet_ring(cx, cy, 66, 7, 0.843f, C_ACCENT, 0, a);
-  text_mid(jet_font_40, "8432", cx, cy - 6, C_TEXT, a);
+  jet_ring(cx, cy, 66, 7, p, C_ACCENT, 0, a);
+  char b[16];
+  snprintf(b, sizeof(b), "%lu", (unsigned long)n);
+  text_mid(jet_font_40, b, cx, cy - 6, C_TEXT, a);
   jet_text(jet_font_12, "из 10 000", cx, cy + 20, C_TEXT2, a, 1);
   jet_text(jet_font_16, "Сегодня", 120, 56 + dy, C_TEXT2, a, 1, 0);
-  jet_text(jet_font_12, "Цель почти закрыта", 120, 226 + dy, C_TEXT3, a, 1);
+  char foot[32];
+  if (n >= 10000) snprintf(foot, sizeof(foot), "Цель достигнута");
+  else snprintf(foot, sizeof(foot), "Осталось %lu", (unsigned long)(10000 - n));
+  jet_text(jet_font_12, foot, 120, 226 + dy, C_TEXT3, a, 1);
 }
 
 static void draw_switch(float x, float y, bool on, float a) {
@@ -1250,6 +1257,9 @@ static void serial_cmd() {
         break;
       case 'p':
         jet_display_on(!jet_display_is_on());
+        break;
+      case 'k':
+        JET_LOG("steps: today %lu raw %lu\n", (unsigned long)steps_today(), (unsigned long)steps_raw());
         break;
       case 'b':
         if (ble_ui_state() == BLE_UI_OFF) ble_ui_pair();

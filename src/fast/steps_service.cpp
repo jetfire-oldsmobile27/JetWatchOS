@@ -149,6 +149,10 @@ uint32_t steps_today() {
   return s_today;
 }
 
+uint32_t steps_raw() {
+  return s_ready ? s_bma.getPedometerCounter() : 0;
+}
+
 int steps_history(int32_t *day_keys, uint32_t *counts, int max) {
   int n = 0;
   // сегодня первым
