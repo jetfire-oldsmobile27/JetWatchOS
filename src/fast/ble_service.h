@@ -8,7 +8,8 @@
 enum { BLE_UI_OFF = 0, BLE_UI_LOOKING = 1, BLE_UI_CONNECTED = 2 };
 
 // Экран «Телефон»: действия
-void ble_ui_pair();    // включить радио и начать поиск телефона
+void ble_ui_pair();    // включить радио и начать поиск телефона (окно 120 с)
+void ble_ui_autostart();  // как pair, но без окна: реклама до подключения
 void ble_ui_cancel();  // прекратить поиск / выключить
 void ble_ui_unpair();  // отключить телефон и выключить
 

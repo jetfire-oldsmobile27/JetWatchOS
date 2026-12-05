@@ -658,14 +658,19 @@ static void draw_detail_phone(float a, float dy) {
       jet_text(jet_font_16, STEPS[i], 70, y - jet_text_mid(jet_font_16, STEPS[i]) * ssc,
                done ? C_TEXT2 : C_TEXT, a, 0, 0, ssc);
     }
-    const float left = (float)ble_ui_left_s();
-    const float k = 1.0f - left / 120.0f;
-    jet_rrect(30, 166 + dy, 210, 172 + dy, 3, 0x26262C, a);
-    jet_rrect(30, 166 + dy, 30 + 180 * k, 172 + dy, 3, C_BLUE, a);
-    char t[32];
-    snprintf(t, sizeof(t), "Осталось %d:%02d", (int)left / 60, (int)left % 60);
-    jet_text(jet_font_12, t, 120, 182 + dy, C_TEXT2, a, 1, 0);
-    draw_phone_button(dy, a, "Отмена", 0x222227, C_TEXT);
+    const int left = ble_ui_left_s();
+    if (left > 0) {
+      const float k = 1.0f - left / 120.0f;
+      jet_rrect(30, 166 + dy, 210, 172 + dy, 3, 0x26262C, a);
+      jet_rrect(30, 166 + dy, 30 + 180 * k, 172 + dy, 3, C_BLUE, a);
+      char t[32];
+      snprintf(t, sizeof(t), "Осталось %d:%02d", left / 60, left % 60);
+      jet_text(jet_font_12, t, 120, 182 + dy, C_TEXT2, a, 1, 0);
+      draw_phone_button(dy, a, "Отмена", 0x222227, C_TEXT);
+    } else {
+      jet_text(jet_font_12, "Ожидание подключения", 120, 182 + dy, C_TEXT2, a, 1, 0);
+      draw_phone_button(dy, a, "Выключить", 0x222227, C_TEXT);
+    }
   } else {
     jet_circle(120, 100 + dy, 32, C_GREEN, a);
     jet_line(108, 100 + dy, 116, 108 + dy, 2.6f, 0x06210F, a);
@@ -855,6 +860,7 @@ static void list_update(float dt) {
 
 static void detail_update(float dt) {
   if (detail_app == 2) {
+    bright = jet_brightness_get();  // яркость могли поменять по BLE
     if (jet_finger.down && (jet_finger.dragging || jet_finger.pressed)) {
       if (jet_finger.y > 100 && jet_finger.y < 140 && jet_finger.x > 20 && jet_finger.x < 220) {
         float v = (jet_finger.x - 28) / 184.0f;
@@ -881,7 +887,7 @@ static void detail_update(float dt) {
       bt_unpair_armed = false;
       jet_damage(0, 64, JET_W - 1, JET_H - 1);
     }
-    if (st == 1) {
+    if (st == 1 && ble_ui_left_s() > 0) {
       jet_damage(28, 160, 212, 192);  // полоса окна и «осталось»
     } else if (st == 2) {
       static int last_since = -1;
@@ -1117,6 +1123,7 @@ void setup() {
   date_str[0] = 0;
   clock_update();
   jet_damage_all();
+  ble_ui_autostart();  // часы видны телефону сразу после загрузки
   JET_LOG("ui: ready, free heap %u, psram %u\n", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
 }
 

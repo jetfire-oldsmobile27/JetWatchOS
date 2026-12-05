@@ -220,6 +220,10 @@ float jet_ease_in_out(float t) {
 void jet_brightness(uint8_t level) {
   jd_brightness(level);
 }
+
+uint8_t jet_brightness_get() {
+  return jd_brightness_get();
+}
 void jet_display_on(bool on) {
   m_display_on = on;
   jd_power(on);

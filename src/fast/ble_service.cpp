@@ -63,7 +63,7 @@ class SrvCB : public NimBLEServerCallbacks {
       return;
     }
     s_state = BLE_UI_LOOKING;
-    s_deadline = millis() + BLE_PAIR_S * 1000;
+    s_deadline = 0;  // после разрыва ждём телефон без окна
     s_restart_at = millis() + 300;  // из колбэка стека — только флаг
   }
 };
@@ -125,6 +125,16 @@ void ble_ui_pair() {
   s_state = BLE_UI_LOOKING;
   s_deadline = millis() + BLE_PAIR_S * 1000;
   JET_LOG("ble: advertising as %s\n", BLE_NAME);
+}
+
+void ble_ui_autostart() {
+  if (!ble_init()) return;
+  s_user_stop = false;
+  s_restart_at = 0;
+  NimBLEDevice::startAdvertising();
+  s_state = BLE_UI_LOOKING;
+  s_deadline = 0;
+  JET_LOG("ble: autostart advertising\n");
 }
 
 void ble_ui_cancel() {

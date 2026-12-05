@@ -282,6 +282,10 @@ void jd_brightness(uint8_t level) {
   if (disp_on) backlight(level);
 }
 
+uint8_t jd_brightness_get() {
+  return disp_level;
+}
+
 void jd_power(bool on) {
   if (on == disp_on) return;
   disp_on = on;

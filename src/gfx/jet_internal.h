@@ -11,6 +11,7 @@ void jd_send(int x0, int y, int w, int rows, const uint16_t *src);  // стро�
 void jd_window(int x0, int y, int w, int rows);
 void jd_pixels(const void *src, int bytes);
 void jd_brightness(uint8_t level);
+uint8_t jd_brightness_get();
 void jd_power(bool on);
 
 // hw: touch
