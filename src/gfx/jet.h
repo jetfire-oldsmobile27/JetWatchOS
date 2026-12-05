@@ -72,6 +72,7 @@ void jet_brightness(uint8_t level);
 uint8_t jet_brightness_get();
 void jet_display_on(bool on);
 bool jet_display_is_on();
+bool jet_touch_present();  // сырое касание есть прямо сейчас (для пробуждения экрана)
 
 // ---------------- touch ----------------
 struct JetTouchSample {

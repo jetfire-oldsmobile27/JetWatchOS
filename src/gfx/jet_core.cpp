@@ -232,6 +232,11 @@ bool jet_display_is_on() {
   return m_display_on;
 }
 
+bool jet_touch_present() {
+  JetTouchSample s;
+  return jet_touch_samples(&s, 1) > 0;
+}
+
 static uint32_t batt_at;
 static JetBattery batt_cache;
 
