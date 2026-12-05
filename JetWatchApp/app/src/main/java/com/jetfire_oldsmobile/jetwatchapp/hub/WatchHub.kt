@@ -2,6 +2,8 @@ package com.jetfire_oldsmobile.jetwatchapp.hub
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
+import android.util.Base64
 import com.jetfire_oldsmobile.jetwatchapp.ble.WatchBle
 import com.jetfire_oldsmobile.jetwatchapp.data.Settings
 import com.jetfire_oldsmobile.jetwatchapp.data.SettingsStore
@@ -71,6 +73,7 @@ object WatchHub {
     val state = _state.asStateFlow()
 
     private var loopJob: Job? = null
+    private var lastArtKey = ""
     private val syncMutex = Mutex()
     private var hcWritable = false
 
@@ -93,6 +96,7 @@ object WatchHub {
         }
         ble.conn.onEach { c ->
             AppLog.i("HUB", "connection -> $c")
+            if (c != WatchBle.Conn.Ready) lastArtKey = ""  // после реконнекта обложку шлём заново
             _state.update { it.copy(conn = c) }
         }.launchIn(scope)
         ble.events.onEach(::onEvent).launchIn(scope)
@@ -115,6 +119,41 @@ object WatchHub {
         loopJob?.cancel(); loopJob = null
         ble.disconnect()
         _state.update { it.copy(serviceRunning = false) }
+    }
+
+    /** Обложка: 64×64 RGB565, кусками по 128 байт (8 КБ на трек). */
+    private suspend fun sendAlbumArt(title: String, artist: String) {
+        val bmp = runCatching { media.albumArt() }.getOrNull()
+        val key = "$title|$artist|${bmp?.generationId ?: 0}"
+        if (key == lastArtKey) return
+        lastArtKey = key
+        if (bmp == null) {
+            ble.request("art_clear", timeoutMs = 2_000)
+            return
+        }
+        val scaled = Bitmap.createScaledBitmap(bmp, 64, 64, true)
+        val px = IntArray(64 * 64)
+        scaled.getPixels(px, 0, 64, 0, 0, 64, 64)
+        val bytes = ByteArray(px.size * 2)
+        for (i in px.indices) {
+            val c = px[i]
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            val v = ((r shr 3) shl 11) or ((g shr 2) shl 5) or (b shr 3)
+            bytes[2 * i] = (v and 0xFF).toByte()
+            bytes[2 * i + 1] = ((v shr 8) and 0xFF).toByte()
+        }
+        if (ble.request("art_begin", mapOf("w" to 64, "h" to 64), timeoutMs = 3_000) == null) return
+        var off = 0
+        while (off < bytes.size) {
+            val n = minOf(128, bytes.size - off)
+            val b64 = Base64.encodeToString(bytes.copyOfRange(off, off + n), Base64.NO_WRAP)
+            if (ble.request("art_data", mapOf("off" to off, "data" to b64), timeoutMs = 3_000) == null) return
+            off += n
+        }
+        ble.request("art_end", timeoutMs = 3_000)
+        if (scaled !== bmp) scaled.recycle()
     }
 
     private suspend fun runLoop() {
@@ -158,6 +197,8 @@ object WatchHub {
                                     "vol_max" to ms.volMax,
                                 ), timeoutMs = 2_000)
                                 AppLog.i("MEDIA", "sent ok=${r?.optBoolean("ok")}")
+                                runCatching { sendAlbumArt(ms.title, ms.artist) }
+                                    .onFailure { AppLog.w("MEDIA", "art send failed", it) }
                             }
                         } else {
                             lastMediaAt = System.currentTimeMillis()

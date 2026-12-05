@@ -368,6 +368,7 @@ void jet_set_cpu_mhz(uint32_t mhz) {
 }
 
 void jet_logf(const char *fmt, ...) {
+  if (jet_hold) return;  // не вклиниваться в снимок кадра по USB
   char buf[192];
   va_list ap;
   va_start(ap, fmt);

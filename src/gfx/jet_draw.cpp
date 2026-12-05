@@ -294,6 +294,27 @@ void jet_line(float x0, float y0, float x1, float y1, float w, uint32_t rgb, flo
   }
 }
 
+void jet_image565(int x, int y, int w, int h, const uint16_t *src, int sw, int sh, float alpha) {
+  if (!src || w <= 0 || h <= 0 || sw <= 0 || sh <= 0) return;
+  const Paint P = paint(0xFFFFFF, alpha);
+  for (int j = 0; j < h; j++) {
+    const int yy = y + j;
+    if (yy < 0 || yy >= JET_H) continue;
+    int cx0, cx1;
+    if (!clip_row(yy, cx0, cx1)) continue;
+    const int sy = j * sh / h;
+    uint16_t *row = jfb + yy * JET_W;
+    for (int i = 0; i < w; i++) {
+      const int xx = x + i;
+      if (xx < cx0 || xx > cx1) continue;
+      const int sx = i * sw / w;
+      const uint16_t c = __builtin_bswap16(src[sy * sw + sx]);
+      if (P.A >= 256) row[xx] = c;
+      else blend_px(row + xx, P, P.A);
+    }
+  }
+}
+
 void jet_triangle(float x0, float y0, float x1, float y1, float x2, float y2, uint32_t rgb, float alpha) {
   const Paint P = paint(rgb, alpha);
   if (!P.A) return;

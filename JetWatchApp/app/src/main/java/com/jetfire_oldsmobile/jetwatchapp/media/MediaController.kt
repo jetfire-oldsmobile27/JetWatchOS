@@ -1,6 +1,7 @@
 package com.jetfire_oldsmobile.jetwatchapp.media
 
 import android.content.ComponentName
+import android.graphics.Bitmap
 import android.content.Context
 import android.media.AudioManager
 import android.media.MediaMetadata
@@ -53,6 +54,12 @@ class MediaController(private val ctx: Context) {
     fun volumeDown() {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
+    }
+
+    fun albumArt(): Bitmap? {
+        val md = current()?.metadata ?: return null
+        return md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: md.getBitmap(MediaMetadata.METADATA_KEY_ART)
     }
 
     fun snapshot(): MediaState {

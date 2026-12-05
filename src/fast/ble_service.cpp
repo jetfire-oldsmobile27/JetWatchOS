@@ -10,6 +10,7 @@
 #include "gfx/jet.h"
 #include "steps_service.h"
 #include "alarm_service.h"
+#include "album_art.h"
 #include <time.h>
 
 #define BLE_NAME "TWatchS3"
@@ -17,7 +18,7 @@
 #define BLE_RX "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 #define BLE_TX "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
 #define BLE_PAIR_S 120
-#define BLE_LINE 256
+#define BLE_LINE 512
 
 static NimBLEServer *s_srv;
 static NimBLECharacteristic *s_rx, *s_tx;
@@ -217,6 +218,28 @@ static void reply(JsonDocument &d, int id, bool ok) {
   send_json(d);
 }
 
+static int b64_decode(const char *s, uint8_t *out, int max) {
+  int val = 0, bits = -8, n = 0;
+  for (; *s; s++) {
+    const char c = *s;
+    int d;
+    if (c >= 'A' && c <= 'Z') d = c - 'A';
+    else if (c >= 'a' && c <= 'z') d = c - 'a' + 26;
+    else if (c >= '0' && c <= '9') d = c - '0' + 52;
+    else if (c == '+') d = 62;
+    else if (c == '/') d = 63;
+    else if (c == '=') break;
+    else continue;
+    val = (val << 6) | d;
+    bits += 6;
+    if (bits >= 0) {
+      if (n < max) out[n++] = (uint8_t)((val >> bits) & 0xFF);
+      bits -= 8;
+    }
+  }
+  return n;
+}
+
 static void handle_line(const char *s) {
   JET_LOG("ble rx: %s\n", s);
   JsonDocument d;
@@ -280,6 +303,30 @@ static void handle_line(const char *s) {
   } else if (!strcmp(cmd, "notify")) {
     if (s_notify_sink)
       s_notify_sink(d["app"] | "App", d["title"] | "", d["body"] | "", d["ico"] | "app");
+    JsonDocument r;
+    reply(r, id, true);
+  } else if (!strcmp(cmd, "art_begin")) {
+    art_begin(d["w"] | 64, d["h"] | 64);
+    JsonDocument r;
+    reply(r, id, true);
+  } else if (!strcmp(cmd, "art_data")) {
+    const int off = d["off"] | 0;
+    uint8_t buf[256];
+    const int n = b64_decode(d["data"] | "", buf, sizeof(buf));
+    if (!art_data(off, buf, n)) {
+      JsonDocument r;
+      r["err"] = "art";
+      reply(r, id, false);
+    } else {
+      JsonDocument r;
+      reply(r, id, true);
+    }
+  } else if (!strcmp(cmd, "art_end")) {
+    art_end();
+    JsonDocument r;
+    reply(r, id, true);
+  } else if (!strcmp(cmd, "art_clear")) {
+    art_clear();
     JsonDocument r;
     reply(r, id, true);
   } else if (!strcmp(cmd, "alarm_get")) {
