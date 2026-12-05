@@ -60,8 +60,13 @@ bool haptics_available() {
   return s_ok;
 }
 
-static void play(uint8_t effect) {
+static uint32_t s_last_ms;
+
+static void play(uint8_t effect, bool force = false) {
   if (!s_ok || !s_enabled) return;
+  const uint32_t now = millis();
+  if (!force && now - s_last_ms < 22) return;  // не спамим шину при быстрой прокрутке
+  s_last_ms = now;
   s_drv.setWaveform(0, effect);
   s_drv.setWaveform(1, 0);
   s_drv.run();
@@ -71,6 +76,14 @@ void haptics_click() {
   play(4);  // Sharp Click 100%
 }
 
+void haptics_tick() {
+  play(6);  // Sharp Click 30% — лёгкий шаг прокрутки
+}
+
+void haptics_bump() {
+  play(3);  // Strong Click 30% — край списка или новый экран
+}
+
 void haptics_notify() {
-  play(1);  // Strong Click 100%
+  play(1, true);  // Strong Click 100%
 }

@@ -74,6 +74,7 @@ static void go(int to) {
   trans_from = screen;
   trans_to = to;
   trans_t = 0;
+  haptics_bump();
   // повреждения поставит update по мере въезда нового экрана: старый не стираем
 }
 
@@ -1082,9 +1083,11 @@ static void list_update(float dt) {
     }
     const float d = jet_finger.y - list_last_y;
     list_last_y = jet_finger.y;
+    const float before = scroll_s.x;
     scroll_s.x -= d;
     if (scroll_s.x < 0) scroll_s.x = -jet_rubber(-scroll_s.x);
     else if (scroll_s.x > maxs) scroll_s.x = maxs + jet_rubber(scroll_s.x - maxs);
+    if ((before >= 0 && scroll_s.x < 0) || (before <= maxs && scroll_s.x > maxs)) haptics_bump();
     scroll_s.target = scroll_s.x;
     list_scroll = scroll_s.x;
   } else {
@@ -1104,6 +1107,12 @@ static void list_update(float dt) {
     }
   }
   if (fabsf(list_scroll - last_list_scroll) > 0.05f) {
+    static int list_tick = -9999;
+    const int ti = (int)(list_scroll / 44.0f);
+    if (ti != list_tick) {
+      list_tick = ti;
+      haptics_tick();
+    }
     jet_damage(0, 52, 239, 239);
     last_list_scroll = list_scroll;
   }
@@ -1123,6 +1132,12 @@ static void detail_update(float dt) {
         v = jet_clamp01(v);
         const uint8_t nv = (uint8_t)(20 + v * 235);
         if ((int)nv != (int)bright) {
+          static int bright_tick = -1;
+          const int bi = (int)nv / 24;
+          if (bi != bright_tick) {
+            bright_tick = bi;
+            haptics_tick();
+          }
           bright = nv;
           jet_brightness(bright);
           jet_damage(20, 60, 220, 116);
@@ -1175,9 +1190,11 @@ static void detail_update(float dt) {
       }
       const float d = jet_finger.y - notif_last_y;
       notif_last_y = jet_finger.y;
+      const float before = notif_s.x;
       notif_s.x -= d;
       if (notif_s.x < 0) notif_s.x = -jet_rubber(-notif_s.x);
       else if (notif_s.x > maxs) notif_s.x = maxs + jet_rubber(notif_s.x - maxs);
+      if ((before >= 0 && notif_s.x < 0) || (before <= maxs && notif_s.x > maxs)) haptics_bump();
       notif_s.target = notif_s.x;
       notif_scroll = notif_s.x;
     } else {
@@ -1196,6 +1213,12 @@ static void detail_update(float dt) {
       }
     }
     if (fabsf(notif_scroll - notif_last_scroll) > 0.05f) {
+      static int notif_tick = -9999;
+      const int ti = (int)(notif_scroll / 41.0f);
+      if (ti != notif_tick) {
+        notif_tick = ti;
+        haptics_tick();
+      }
       jet_damage(0, 60, 239, 239);
       notif_last_scroll = notif_scroll;
     }
@@ -1280,6 +1303,12 @@ static void detail_update(float dt) {
       v = jet_clamp01(v);
       const uint8_t nv = (uint8_t)(v * 100.0f + 0.5f);
       if (nv != pl_vol) {
+        static int vol_tick = -1;
+        const int vi = (int)nv / 10;
+        if (vi != vol_tick) {
+          vol_tick = vi;
+          haptics_tick();
+        }
         if (pl_remote) {
           if ((int)nv >= pl_vol_sent + 4) {
             ble_media_send("media_vol_up");
@@ -1337,6 +1366,7 @@ static void detail_update(float dt) {
         if (pl_remote && nv != pl_vol) {
           ble_media_send(nv > pl_vol ? "media_vol_up" : "media_vol_down");
         }
+        if (nv != pl_vol) haptics_tick();
         pl_vol = nv;
         pl_vol_at = jet_ms();
         jet_damage(24, 146, 216, 196);

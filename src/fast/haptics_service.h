@@ -6,4 +6,6 @@ bool haptics_begin();
 void haptics_enabled(bool on);
 bool haptics_available();
 void haptics_click();    // короткий отклик на касание
+void haptics_tick();     // лёгкий тик при прокрутке списка
+void haptics_bump();     // край списка / смена экрана
 void haptics_notify();   // заметная вибрация уведомления
