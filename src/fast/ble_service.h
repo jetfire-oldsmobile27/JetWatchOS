@@ -26,5 +26,8 @@ typedef void (*BleMediaState)(const char *title, const char *artist, bool playin
 void ble_set_media_sink(BleMediaState sink);
 void ble_media_send(const char *cmd);  // {"cmd":"media_play_pause"} и т.п.
 
+typedef void (*BleNotifySink)(const char *app, const char *title, const char *body, const char *icon);
+void ble_set_notify_sink(BleNotifySink sink);
+
 typedef void (*BleTimeoutSink)(int seconds);
 void ble_set_timeout_sink(BleTimeoutSink sink);

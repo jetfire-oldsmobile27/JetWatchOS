@@ -1,0 +1,9 @@
+// haptics_service.h — вибромотор DRV2605 (ERM), эффекты касания и уведомления.
+#pragma once
+#include <stdint.h>
+
+bool haptics_begin();
+void haptics_enabled(bool on);
+bool haptics_available();
+void haptics_click();    // короткий отклик на касание
+void haptics_notify();   // заметная вибрация уведомления

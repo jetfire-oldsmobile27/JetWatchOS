@@ -34,6 +34,7 @@ static QueueHandle_t s_q;
 static bool s_dbg_serial;
 static BleMediaState s_media_sink;
 static BleTimeoutSink s_timeout_sink;
+static BleNotifySink s_notify_sink;
 
 static void handle_line(const char *s);
 
@@ -180,6 +181,10 @@ void ble_set_media_sink(BleMediaState sink) {
   s_media_sink = sink;
 }
 
+void ble_set_notify_sink(BleNotifySink sink) {
+  s_notify_sink = sink;
+}
+
 void ble_set_timeout_sink(BleTimeoutSink sink) {
   s_timeout_sink = sink;
 }
@@ -272,7 +277,8 @@ static void handle_line(const char *s) {
     JsonDocument r;
     reply(r, id, true);
   } else if (!strcmp(cmd, "notify")) {
-    JET_LOG("ble: notify app=%s title=%s\n", (const char *)(d["app"] | ""), (const char *)(d["title"] | ""));
+    if (s_notify_sink)
+      s_notify_sink(d["app"] | "App", d["title"] | "", d["body"] | "", d["ico"] | "app");
     JsonDocument r;
     reply(r, id, true);
   } else if (!strcmp(cmd, "steps_set")) {

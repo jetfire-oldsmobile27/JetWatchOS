@@ -12,7 +12,9 @@
 #include "gfx/jet_fonts.h"
 #include "ble_service.h"
 #include "steps_service.h"
+#include "haptics_service.h"
 #include <Preferences.h>
+#include <ctype.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,6 +57,7 @@ static const AppDef APPS[] = {
     {"Секундомер", "Точность до сотых", C_GREEN, 3},
     {"Музыка", "Сейчас играет", C_PURPLE, 4},
     {"Телефон", "Связь с телефоном", C_BLUE, 5},
+    {"Уведомления", "Нет новых", C_GREEN, 6},
 };
 static const int APP_N = sizeof(APPS) / sizeof(APPS[0]);
 
@@ -276,6 +279,102 @@ static void seconds_damage() {
   jet_damage((int)x0 - 6, (int)y0 - 6, (int)x1 + 6, (int)y1 + 6);
 }
 
+// ---------------- уведомления ----------------
+struct Notif {
+  char app[24];
+  char title[64];
+  char body[128];
+  char icon[8];
+  uint32_t at;
+};
+#define NOTIF_MAX 8
+static Notif notifs[NOTIF_MAX];
+static int notif_n;
+static int notif_unread;
+
+struct NotifMsg {
+  char app[24];
+  char title[64];
+  char body[128];
+  char icon[8];
+};
+static QueueHandle_t notif_q;
+
+static bool banner_on;
+static float banner_t;
+static float notif_scroll;
+static JetSpring notif_s;
+static bool notif_drag;
+static float notif_last_y;
+static float notif_last_scroll;
+
+static uint32_t notif_color(const char *icon, const char *app) {
+  if (icon && icon[0] && strcmp(icon, "app")) {
+    if (!strcmp(icon, "tg")) return 0x2AABEE;
+    if (!strcmp(icon, "wa")) return 0x25D366;
+    if (!strcmp(icon, "vk")) return 0x0077FF;
+    if (!strcmp(icon, "ig")) return 0xE1306C;
+    if (!strcmp(icon, "mail")) return 0xEA4335;
+    if (!strcmp(icon, "sms") || !strcmp(icon, "call")) return 0x34C759;
+  }
+  uint32_t h = 2166136261u;
+  for (const char *p = app; p && *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
+  static const uint32_t pal[] = {0xE53935, 0x8E24AA, 0x3949AB, 0x1E88E5, 0x00897B, 0x43A047, 0xFB8C00, 0x6D4C41};
+  return (app && app[0]) ? pal[h & 7] : 0x666666;
+}
+
+static char notif_letter(const Notif &n) {
+  if (n.icon[0] && strcmp(n.icon, "app")) return (char)toupper((unsigned char)n.icon[0]);
+  for (const char *p = n.app; *p; p++)
+    if ((uint8_t)*p < 128 && isalpha((unsigned char)*p)) return (char)toupper((unsigned char)*p);
+  return '?';
+}
+
+static void fit_text(const JetFont &f, const char *s, float x, float y, float maxw, uint32_t c, float a, int32_t bg) {
+  const int w = jet_text_width(f, s);
+  const float sc = w > maxw ? maxw / w : 1.0f;
+  jet_text(f, s, x, y, c, a, 0, bg, sc);
+}
+
+static void ui_notify(const char *app, const char *title, const char *body, const char *icon) {
+  if (!notif_q) return;
+  NotifMsg m = {};
+  strlcpy(m.app, app ? app : "App", sizeof(m.app));
+  strlcpy(m.title, title ? title : "", sizeof(m.title));
+  strlcpy(m.body, body ? body : "", sizeof(m.body));
+  strlcpy(m.icon, icon ? icon : "app", sizeof(m.icon));
+  xQueueSend(notif_q, &m, 0);
+  haptics_notify();
+}
+
+static void notif_push(const NotifMsg &m) {
+  if (notif_n < NOTIF_MAX) notif_n++;
+  for (int i = notif_n - 1; i > 0; i--) notifs[i] = notifs[i - 1];
+  Notif &n = notifs[0];
+  strlcpy(n.app, m.app, sizeof(n.app));
+  strlcpy(n.title, m.title, sizeof(n.title));
+  strlcpy(n.body, m.body, sizeof(n.body));
+  strlcpy(n.icon, m.icon, sizeof(n.icon));
+  n.at = jet_ms();
+  notif_unread++;
+  banner_on = true;
+  banner_t = 0;
+}
+
+static void open_notifications() {
+  if (banner_on) jet_damage(0, 0, JET_W - 1, 92);
+  banner_on = false;
+  notif_unread = 0;
+  detail_app = 6;
+  notif_scroll = 0;
+  notif_s.x = notif_s.target = 0;
+  if (screen == SC_DETAIL) {
+    jet_damage_all();  // уже на экране приложения — просто сменили содержимое
+  } else {
+    go(SC_DETAIL);
+  }
+}
+
 // ---------------- состояние ----------------
 static float list_scroll;
 static float last_list_scroll;
@@ -433,12 +532,18 @@ static void draw_icon(int id, float cx, float cy, uint32_t c, float a) {
       jet_line(cx, cy + 6, cx, cy - 9, 1.8f, c, a);
       jet_line(cx, cy - 9, cx + 7, cy - 5, 1.8f, c, a);
       break;
-    default:  // Bluetooth
+    case 5:  // Bluetooth
       jet_line(cx, cy - 9, cx, cy + 9, 1.8f, c, a);
       jet_line(cx, cy - 9, cx + 7, cy - 3, 1.8f, c, a);
       jet_line(cx + 7, cy - 3, cx - 7, cy + 5, 1.8f, c, a);
       jet_line(cx, cy + 9, cx + 7, cy + 3, 1.8f, c, a);
       jet_line(cx + 7, cy + 3, cx - 7, cy - 5, 1.8f, c, a);
+      break;
+    default:  // уведомления: колокольчик
+      jet_circle(cx, cy - 3, 7, c, a);
+      jet_rrect(cx - 7, cy - 3, cx + 7, cy + 6, 3, c, a);
+      jet_circle(cx, cy - 11, 1.6f, c, a);
+      jet_circle(cx, cy + 9, 2.6f, c, a);
       break;
   }
 }
@@ -477,7 +582,8 @@ static void draw_app_row(int i, float y, float a, bool pressed) {
            C_TEXT, a, 0, bg, sc);
   char sub[40];
   if (i == 1) snprintf(sub, sizeof(sub), "%lu из 10 000", (unsigned long)steps_today());
-  jet_text(jet_font_12, i == 1 ? sub : d.sub, 68, y + 42, C_TEXT2, a, 0, bg);
+  else if (i == 6) snprintf(sub, sizeof(sub), notif_unread ? "%d новых" : "Нет новых", notif_unread);
+  jet_text(jet_font_12, (i == 1 || i == 6) ? sub : d.sub, 68, y + 42, C_TEXT2, a, 0, bg);
   // шеврон внутри плитки, а не на самой кромке
   jet_line(220, y + 26, 226, y + 32, 1.8f, C_TEXT3, a);
   jet_line(226, y + 32, 220, y + 38, 1.8f, C_TEXT3, a);
@@ -764,6 +870,63 @@ static void draw_detail_phone(float a, float dy) {
   }
 }
 
+static float notif_max_scroll() {
+  const float content = notif_n * 82.0f - 8.0f;
+  const float view = 164.0f;
+  return content > view ? content - view : 0;
+}
+
+static void draw_detail_notifications(float a, float dy) {
+  if (notif_n == 0) {
+    jet_text(jet_font_16, "Нет уведомлений", 120, 118 + dy, C_TEXT2, a, 1, 0);
+    jet_text(jet_font_12, "Приходят с телефона по Bluetooth", 120, 140 + dy, C_TEXT3, a, 1, 0);
+    return;
+  }
+  const float top = 64 + dy;
+  jet_clip(0, (int)top, 239, 236);
+  for (int i = 0; i < notif_n; i++) {
+    const float y = 64 + i * 82 - notif_scroll + dy;
+    if (y + 74 < top || y > 236) continue;
+    const Notif &n = notifs[i];
+    jet_rrect(8, y, 232, y + 74, 16, 0x17171A, a);
+    jet_circle(34, y + 37, 18, notif_color(n.icon, n.app), a);
+    char l[2] = {notif_letter(n), 0};
+    text_mid(jet_font_16, l, 34, y + 37, 0xFFFFFF, a);
+    fit_text(jet_font_12, n.app, 60, y + 7, 164, C_TEXT2, a, 0x17171A);
+    fit_text(jet_font_16, n.title, 60, y + 23, 164, C_TEXT, a, 0x17171A);
+    fit_text(jet_font_12, n.body, 60, y + 46, 164, C_TEXT2, a, 0x17171A);
+  }
+  jet_clip_clear();
+  const float maxs = notif_max_scroll();
+  if (maxs > 0) {
+    const float k = notif_scroll / maxs;
+    const float h = 164.0f * 164.0f / (notif_n * 82.0f - 8.0f);
+    jet_rrect(234, 64 + dy + k * (164 - h), 236, 64 + dy + k * (164 - h) + h, 1, 0x3A3A40, a);
+  }
+}
+
+static float banner_y() {
+  float e = 1.0f;
+  if (banner_t < 0.25f) e = jet_ease_out(banner_t / 0.25f);
+  else if (banner_t > 6.0f) e = 1.0f - jet_clamp01((banner_t - 6.0f) / 0.4f);
+  return 8.0f - (1.0f - e) * 84.0f;
+}
+
+static void draw_banner() {
+  if (!banner_on || notif_n == 0) return;
+  const float y = banner_y();
+  if (y + 70 < 0) return;
+  const Notif &n = notifs[0];
+  jet_rrect(10, y, 230, y + 68, 18, 0x202024, 1);
+  jet_circle(38, y + 34, 18, notif_color(n.icon, n.app), 1);
+  char l[2] = {notif_letter(n), 0};
+  text_mid(jet_font_16, l, 38, y + 34, 0xFFFFFF, 1);
+  fit_text(jet_font_12, n.app, 60, y + 8, 156, C_TEXT2, 1, 0x202024);
+  fit_text(jet_font_16, n.title, 60, y + 24, 156, C_TEXT, 1, 0x202024);
+  fit_text(jet_font_12, n.body, 60, y + 46, 156, C_TEXT2, 1, 0x202024);
+  if (notif_unread) jet_circle(222, y + 12, 3, C_ACCENT, 1);
+}
+
 static void draw_detail(float a, float dy) {
   if (a <= 0.002f) return;
   // кнопка назад
@@ -773,9 +936,16 @@ static void draw_detail(float a, float dy) {
   if (detail_app >= 0 && detail_app != 4) {  // у плеера своя шапка без подписи «Музыка»
     const char *name = APPS[detail_app].name;
     const int bw = jet_text_width(jet_font_24, name);
-    const float sc = bw > 155 ? 155.0f / bw : 1.0f;
-    jet_text(jet_font_24, name, 136, 28 + dy + (jet_font_24.line - jet_font_24.line * sc) * 0.5f,
+    const float maxw = detail_app == 6 ? 132.0f : 155.0f;
+    const float sc = bw > maxw ? maxw / bw : 1.0f;
+    const float tx = detail_app == 6 ? 126.0f : 136.0f;
+    jet_text(jet_font_24, name, tx, 28 + dy + (jet_font_24.line - jet_font_24.line * sc) * 0.5f,
              C_TEXT, a, 1, 0, sc);
+    if (detail_app == 6) {  // очистить всё
+      jet_circle(218, 40 + dy, 11, 0x2A1414, a);
+      jet_line(214, 36 + dy, 222, 44 + dy, 1.6f, 0xFF8A80, a);
+      jet_line(222, 36 + dy, 214, 44 + dy, 1.6f, 0xFF8A80, a);
+    }
   }
   switch (detail_app) {
     case 1: draw_detail_steps(a, dy); break;
@@ -783,6 +953,7 @@ static void draw_detail(float a, float dy) {
     case 3: draw_detail_timer(a, dy); break;
     case 4: draw_detail_music(a, dy); break;
     case 5: draw_detail_phone(a, dy); break;
+    case 6: draw_detail_notifications(a, dy); break;
     default: break;
   }
 }
@@ -811,12 +982,14 @@ static float trans_dy(int from, int to, float p) {
 static void draw() {
   if (!trans_active) {
     draw_screen(screen, 1, 0);
+    draw_banner();
     return;
   }
   // Новый экран едет поверх старого; старый не перерисовывается. На шину уходит
   // только та часть, которую новый экран уже закрыл, — переход дешевле полного кадра
   const float p = jet_ease_in_out(trans_t / TRANS_DUR);
   draw_screen(trans_to, 1, trans_dy(trans_from, trans_to, p));
+  draw_banner();
 }
 
 // ============================================================================
@@ -851,6 +1024,13 @@ static void open_app(int i) {
     music_play = true;
     pl_marq_track = -1;
     pl_last_sec = -1;
+  }
+  if (i == 6) {
+    notif_unread = 0;
+    banner_on = false;
+    notif_scroll = 0;
+    notif_drag = false;
+    notif_s.x = notif_s.target = 0;
   }
   go(SC_DETAIL);
 }
@@ -962,6 +1142,8 @@ static void detail_update(float dt) {
         jet_damage(168, 146, 232, 184);
       } else if (x > 168 && x < 232 && y > 186 && y < 224) {
         vibro_on = !vibro_on;
+        haptics_enabled(vibro_on);
+        if (vibro_on) haptics_click();
         save_ui();
         jet_damage(168, 186, 232, 224);
       }
@@ -980,6 +1162,52 @@ static void detail_update(float dt) {
     if (timer_run) {
       stopwatch += dt;
       jet_damage(24, 96, 216, 150);
+    }
+  }
+  if (detail_app == 6) {
+    const float maxs = notif_max_scroll();
+    if (jet_finger.dragging && !jet_finger.horiz && jet_finger.down) {
+      if (!notif_drag) {
+        notif_drag = true;
+        notif_last_y = jet_finger.y;
+        notif_last_scroll = notif_scroll;
+        notif_s.v = 0;
+      }
+      const float d = jet_finger.y - notif_last_y;
+      notif_last_y = jet_finger.y;
+      notif_s.x -= d;
+      if (notif_s.x < 0) notif_s.x = -jet_rubber(-notif_s.x);
+      else if (notif_s.x > maxs) notif_s.x = maxs + jet_rubber(notif_s.x - maxs);
+      notif_s.target = notif_s.x;
+      notif_scroll = notif_s.x;
+    } else {
+      if (notif_drag && jet_finger.released) {
+        notif_drag = false;
+        float v = -jet_finger.vy;
+        if (fabsf(v) < 40) v = 0;
+        notif_s.v = v;
+        float target = notif_scroll + v * 0.16f;
+        target = target < 0 ? 0 : target > maxs ? maxs : target;
+        notif_s.target = target;
+      }
+      if (!notif_drag) {
+        jet_spring_run(notif_s, jet_spring(0.36f, 0.92f), dt);
+        notif_scroll = notif_s.x;
+      }
+    }
+    if (fabsf(notif_scroll - notif_last_scroll) > 0.05f) {
+      jet_damage(0, 60, 239, 239);
+      notif_last_scroll = notif_scroll;
+    }
+    if (jet_finger.tap) {
+      const float x = jet_finger.x, y = jet_finger.y;
+      if (x > 204 && y < 60) {
+        notif_n = 0;
+        notif_unread = 0;
+        notif_scroll = 0;
+        notif_s.x = notif_s.target = 0;
+        jet_damage_all();
+      }
     }
   }
   if (detail_app == 5) {
@@ -1155,6 +1383,24 @@ static void detail_update(float dt) {
 }
 
 static void update(float dt) {
+  // уведомления из BLE-задачи: очередь разбираем здесь, в задаче кадров
+  bool notif_wake = false;
+  if (notif_q) {
+    NotifMsg m;
+    while (xQueueReceive(notif_q, &m, 0) == pdTRUE) {
+      notif_push(m);
+      notif_wake = true;
+    }
+  }
+  if (notif_wake) {
+    if (!jet_display_is_on()) {
+      jet_display_on(true);
+      swallow_touch = true;
+      JET_LOG("display: wake on notification\n");
+    }
+    last_activity = jet_ms();
+    jet_damage_all();
+  }
   const bool disp_on = jet_display_is_on();
   const bool boot = jet_boot_pressed();
   if (boot) last_activity = jet_ms();
@@ -1173,10 +1419,28 @@ static void update(float dt) {
     else return;  // касание, которым разбудили, не нажимает ничего
   }
   if (jet_finger.down || jet_finger.pressed) last_activity = jet_ms();
+  if (jet_finger.tap) haptics_click();
   if (disp_timeout_s && (int32_t)(jet_ms() - last_activity) > (int32_t)disp_timeout_s * 1000) {
     jet_display_on(false);
     JET_LOG("display: off after %u s\n", (unsigned)disp_timeout_s);
     return;
+  }
+
+  // баннер уведомления: выезд, удержание, автоскрытие
+  if (banner_on) {
+    if (banner_t < 0.3f || banner_t > 5.9f) jet_damage(0, 0, JET_W - 1, 92);
+    banner_t += dt;
+    if (banner_t > 6.4f) {
+      banner_on = false;
+      jet_damage(0, 0, JET_W - 1, 92);
+    }
+    if (banner_on && jet_finger.tap) {
+      const float y = banner_y();
+      if (jet_finger.y >= y && jet_finger.y <= y + 68 && jet_finger.x >= 10 && jet_finger.x <= 230) {
+        open_notifications();
+        return;
+      }
+    }
   }
 
   clock_update();
@@ -1281,6 +1545,8 @@ void setup() {
   }
   time_init();
   steps_begin();
+  haptics_begin();
+  haptics_enabled(vibro_on);
   clock_update();
   memcpy(clock_str, fresh_clock, 5);
   memcpy(clock_old, fresh_clock, 5);
@@ -1288,6 +1554,8 @@ void setup() {
   clock_update();
   jet_damage_all();
   last_activity = jet_ms();
+  if (!notif_q) notif_q = xQueueCreate(8, sizeof(NotifMsg));
+  ble_set_notify_sink(ui_notify);
   ble_set_media_sink(ui_media_state);
   ble_set_timeout_sink(ui_set_timeout);
   ble_ui_autostart();  // часы видны телефону сразу после загрузки
@@ -1331,6 +1599,15 @@ static void serial_cmd() {
       case 'l': go(SC_LIST); break;
       case 's': open_app(1); break;
       case 'c': open_app(5); break;
+      case 'n':
+        notif_unread = 0;
+        banner_on = false;
+        detail_app = 6;
+        notif_scroll = 0;
+        notif_s.x = notif_s.target = 0;
+        if (screen == SC_DETAIL) jet_damage_all();
+        else go(SC_DETAIL);
+        break;
       case 't': open_app(3); break;
       case 'm': open_app(4); break;
       case 'd': open_app(2); break;
@@ -1356,6 +1633,12 @@ static void serial_cmd() {
       }
       case 'R':
         steps_clear_all();
+        break;
+      case 'v':
+        haptics_click();
+        break;
+      case 'V':
+        haptics_notify();
         break;
       case 'k':
         JET_LOG("steps: today %lu raw %lu\n", (unsigned long)steps_today(), (unsigned long)steps_raw());
