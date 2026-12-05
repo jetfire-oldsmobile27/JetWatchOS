@@ -163,10 +163,17 @@ JetSpringK jet_spring(float response, float damping) {
   const float w = 6.2831853f / response;
   const float z = damping < 0.05f ? 0.05f : damping;
   JetSpringK k;
-  const float wd = w * sqrtf(1.0f - z * z);
   // Шаг на 1/60 с — как в Compose: точное решение, не Эйлер
   const float dt = 1.0f / 60.0f;
   const float e = expf(-z * w * dt);
+  if (z >= 0.9999f) {  // критическое демпфирование: wd = 0, формула через предел
+    k.m00 = e * (1.0f + w * dt);
+    k.m01 = e * dt;
+    k.m10 = -e * w * w * dt;
+    k.m11 = e * (1.0f - w * dt);
+    return k;
+  }
+  const float wd = w * sqrtf(1.0f - z * z);
   const float c = cosf(wd * dt), s = sinf(wd * dt);
   k.m00 = e * (c + z * w / wd * s);
   k.m01 = e * (s / wd);
