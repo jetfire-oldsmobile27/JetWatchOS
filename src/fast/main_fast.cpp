@@ -168,22 +168,108 @@ static void draw_clock(float a, float dy) {
   jet_clip_clear();
 }
 
-// ---------------- секундная дуга ----------------
-static float cap_x = -100, cap_y = -100;
+// ---------------- квадратное обрамление и секундная метка ----------------
+// Рамка скруглённого квадрата; t = 0..1 — от середины верхней стороны по часовой.
+#define FR_X0 6.0f
+#define FR_Y0 6.0f
+#define FR_X1 233.0f
+#define FR_Y1 233.0f
+#define FR_R 34.0f
+
+static void frame_point(float t, float &x, float &y) {
+  t -= floorf(t);
+  const float straight = (FR_X1 - FR_X0) - 2 * FR_R;
+  const float arc = 1.5707963f * FR_R;
+  const float per = 4 * straight + 6.2831853f * FR_R;
+  const float top_half = straight * 0.5f;
+  const float cxt = FR_X0 + FR_R + top_half;
+  float s = t * per;
+  if (s <= top_half) {
+    x = cxt + s, y = FR_Y0;
+    return;
+  }
+  s -= top_half;
+  if (s <= arc) {
+    const float a = -1.5707963f + s / FR_R;
+    x = (FR_X1 - FR_R) + FR_R * cosf(a), y = (FR_Y0 + FR_R) + FR_R * sinf(a);
+    return;
+  }
+  s -= arc;
+  if (s <= straight) {
+    x = FR_X1, y = (FR_Y0 + FR_R) + s;
+    return;
+  }
+  s -= straight;
+  if (s <= arc) {
+    const float a = s / FR_R;
+    x = (FR_X1 - FR_R) + FR_R * cosf(a), y = (FR_Y1 - FR_R) + FR_R * sinf(a);
+    return;
+  }
+  s -= arc;
+  if (s <= straight) {
+    x = (FR_X1 - FR_R) - s, y = FR_Y1;
+    return;
+  }
+  s -= straight;
+  if (s <= arc) {
+    const float a = 1.5707963f + s / FR_R;
+    x = (FR_X0 + FR_R) + FR_R * cosf(a), y = (FR_Y1 - FR_R) + FR_R * sinf(a);
+    return;
+  }
+  s -= arc;
+  if (s <= straight) {
+    x = FR_X0, y = (FR_Y1 - FR_R) - s;
+    return;
+  }
+  s -= straight;
+  if (s <= arc) {
+    const float a = 3.14159265f + s / FR_R;
+    x = (FR_X0 + FR_R) + FR_R * cosf(a), y = (FR_Y0 + FR_R) + FR_R * sinf(a);
+    return;
+  }
+  s -= arc;
+  x = (FR_X0 + FR_R) + s, y = FR_Y0;
+}
+
+static void draw_frame(float a, float dy) {
+  jet_rrect(FR_X0, FR_Y0 + dy, FR_X1, FR_Y1 + dy, FR_R, C_TRACK, a);
+  jet_rrect(FR_X0 + 2, FR_Y0 + 2 + dy, FR_X1 - 2, FR_Y1 - 2 + dy, FR_R - 2, 0, a);
+}
+
+static void draw_seconds(float a, float dy) {
+  // хвост на 2,2 секунды — видно движение, но повреждение остаётся маленьким
+  const float head = sec_frac / 60.0f;
+  const float tail = head - 2.2f / 60.0f;
+  float px, py, x, y;
+  frame_point(tail, px, py);
+  for (int i = 1; i <= 14; i++) {
+    frame_point(tail + (head - tail) * (i / 14.0f), x, y);
+    jet_line(px, py + dy, x, y + dy, 3.5f, C_ACCENT, a);
+    px = x, py = y;
+  }
+  jet_circle(px, py + dy, 3.0f, C_ACCENT, a);
+}
 
 static bool cap_ok;
 static bool force_full;
 
 static void seconds_damage() {
-  const float ang = sec_frac * (6.2831853f / 60.0f);
-  const float nx = 120 + 112 * sinf(ang), ny = 120 - 112 * cosf(ang);
   if (!cap_ok) {
     cap_ok = true;
-  } else {
-    jet_damage((int)fminf(nx, cap_x) - 8, (int)fminf(ny, cap_y) - 8,
-               (int)fmaxf(nx, cap_x) + 8, (int)fmaxf(ny, cap_y) + 8);
+    return;
   }
-  cap_x = nx, cap_y = ny;
+  const float head = sec_frac / 60.0f;
+  const float tail = head - 2.2f / 60.0f;
+  float x, y;
+  float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+  for (int i = 0; i <= 14; i++) {
+    frame_point(tail + (head - tail) * (i / 14.0f), x, y);
+    if (x < x0) x0 = x;
+    if (y < y0) y0 = y;
+    if (x > x1) x1 = x;
+    if (y > y1) y1 = y;
+  }
+  jet_damage((int)x0 - 6, (int)y0 - 6, (int)x1 + 6, (int)y1 + 6);
 }
 
 // ---------------- состояние ----------------
@@ -256,18 +342,14 @@ static void draw_icon(int id, float cx, float cy, uint32_t c, float a) {
   }
 }
 
+static void draw_frame(float a, float dy);
+static void draw_seconds(float a, float dy);
+
 static void draw_face(float a, float dy) {
   if (a <= 0.002f) return;
-  const float cx = 120, cy = 120 + dy;
-
-  // секундная дорожка и деления
-  jet_ring(cx, cy, 112, 3, 0, 0, C_TRACK, a);
-  for (int i = 0; i < 12; i++) {
-    const float t = i * 0.5235988f;
-    const float r0 = 100, r1 = i % 3 == 0 ? 94 : 97;
-    jet_line(cx + sinf(t) * r0, cy - cosf(t) * r0, cx + sinf(t) * r1, cy - cosf(t) * r1,
-             i % 3 == 0 ? 2.2f : 1.4f, 0x3C3C40, a);
-  }
+  // квадратное обрамление по краю экрана
+  draw_frame(a, dy);
+  draw_seconds(a, dy);
 
   // часы
   draw_clock(a, dy);
@@ -280,24 +362,19 @@ static void draw_face(float a, float dy) {
   snprintf(b, sizeof(b), "заряд %d%%", battery_pct);
   jet_text(jet_font_12, b, 120, 198 + dy, C_TEXT3, a, 1, 0);
 
-  // секундная точка с мягким ореолом (дугу не гоним — меньше пикселей)
-  const float ang = sec_frac * (6.2831853f / 60.0f);
-  const float dx = cx + 112 * sinf(ang), dyy = cy - 112 * cosf(ang);
-  jet_circle(dx, dyy, 7, C_ACCENT, 0.22f * a);
-  jet_circle(dx, dyy, 3.6f, C_ACCENT, a);
 }
 
 static void draw_app_row(int i, float y, float a, bool pressed) {
   const AppDef &d = APPS[i];
   jet_rrect(8, y, 232, y + 64, 20, pressed ? C_CARD_PRESS : C_CARD, a);
   const uint32_t bg = pressed ? C_CARD_PRESS : C_CARD;
-  jet_circle(46, y + 32, 20, mix(bg, d.color, 0.16f), a);
-  draw_icon(d.icon, 46, y + 32, d.color, a);
-  jet_text(jet_font_24, d.name, 78, y + 9, C_TEXT, a, 0, bg);
-  jet_text(jet_font_12, d.sub, 78, y + 42, C_TEXT2, a, 0, bg);
-  // шеврон
-  jet_line(214, y + 26, 220, y + 32, 1.8f, C_TEXT3, a);
-  jet_line(220, y + 32, 214, y + 38, 1.8f, C_TEXT3, a);
+  jet_circle(40, y + 32, 20, mix(bg, d.color, 0.16f), a);
+  draw_icon(d.icon, 40, y + 32, d.color, a);
+  jet_text(jet_font_24, d.name, 68, y + 9, C_TEXT, a, 0, bg);
+  jet_text(jet_font_12, d.sub, 68, y + 42, C_TEXT2, a, 0, bg);
+  // шеврон у самого края, чтобы длинные названия не наезжали
+  jet_line(225, y + 26, 231, y + 32, 1.8f, C_TEXT3, a);
+  jet_line(231, y + 32, 225, y + 38, 1.8f, C_TEXT3, a);
 }
 
 static void draw_list(float a, float dy) {
@@ -322,7 +399,7 @@ static void draw_detail_steps(float a, float dy) {
   jet_ring(cx, cy, 66, 7, 0.843f, C_ACCENT, 0, a);
   text_mid(jet_font_40, "8432", cx, cy - 6, C_TEXT, a);
   jet_text(jet_font_12, "из 10 000", cx, cy + 20, C_TEXT2, a, 1);
-  jet_text(jet_font_16, "Сегодня", 120, 66 + dy, C_TEXT2, a, 1);
+  jet_text(jet_font_16, "Сегодня", 120, 56 + dy, C_TEXT2, a, 1, 0);
   jet_text(jet_font_12, "Цель почти закрыта", 120, 226 + dy, C_TEXT3, a, 1);
 }
 
@@ -542,7 +619,7 @@ static void detail_update(float dt) {
         if ((int)nv != (int)bright) {
           bright = nv;
           jet_brightness(bright);
-          jet_damage(20, 100, 220, 140);
+          jet_damage(20, 80, 220, 140);
         }
       }
     }
@@ -725,6 +802,7 @@ static void serial_cmd() {
         break;
       case 'S': {
         jet_hold = true;
+        Serial.setTxTimeoutMs(1000);  // снимку нужен полный буфер, не теряем байты
         delay(60);
         Serial.printf("SHOT %d %d\n", JET_W, JET_H);
         Serial.flush();
@@ -734,6 +812,7 @@ static void serial_cmd() {
         }
         Serial.flush();
         Serial.println("SHOT END");
+        Serial.setTxTimeoutMs(0);
         jet_hold = false;
         jet_damage_all();
         break;
