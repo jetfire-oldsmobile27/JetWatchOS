@@ -137,6 +137,7 @@ void steps_tick() {
     s_day = key;
     s_today = 0;
     s_written = 0;
+    save_state();  // новый день сразу в NVS, даже если шагов ещё нет
   }
   s_today += delta;
 
@@ -151,6 +152,29 @@ uint32_t steps_today() {
 
 uint32_t steps_raw() {
   return s_ready ? s_bma.getPedometerCounter() : 0;
+}
+
+void steps_clear_all() {
+  if (!s_ready) return;
+  s_today = 0;
+  s_written = 0;
+  s_day = day_key_now();
+  for (auto &d : s_hist) d = {-1, 0};
+  save_state();
+  JET_LOG("steps: cleared\n");
+}
+
+void steps_set_today(uint32_t n) {
+  if (!s_ready) return;
+  if (n > 500000) n = 500000;
+  const int32_t key = day_key_now();
+  if (key >= 0 && key != s_day) {
+    if (s_day >= 0) hist_archive(s_day, s_today);
+    s_day = key;
+  }
+  s_today = n;
+  save_state();
+  JET_LOG("steps: set today %lu by phone\n", (unsigned long)n);
 }
 
 int steps_history(int32_t *day_keys, uint32_t *counts, int max) {

@@ -12,6 +12,7 @@
 #include "gfx/jet_fonts.h"
 #include "ble_service.h"
 #include "steps_service.h"
+#include <Preferences.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -312,6 +313,30 @@ static uint32_t pl_vol_at;
 static uint8_t pl_vol = 60;
 static bool pl_like[PL_N];
 static int pl_last_sec = -1;
+
+// ---------------- настройки и таймаут экрана ----------------
+static Preferences ui_prefs;
+static uint16_t disp_timeout_s = 30;
+static bool sound_on = true;
+static bool vibro_on = true;
+static uint32_t last_activity;
+static bool swallow_touch;
+static const uint16_t TIMEOUTS[] = {15, 30, 60, 0};
+static int timeout_idx = 1;
+
+static void save_ui() {
+  ui_prefs.putUChar("bright", (uint8_t)bright);
+  ui_prefs.putUShort("timeout", disp_timeout_s);
+  ui_prefs.putBool("sound", sound_on);
+  ui_prefs.putBool("vib", vibro_on);
+}
+
+static const char *timeout_text(uint16_t s) {
+  static char b[12];
+  if (!s) return "не гасить";
+  snprintf(b, sizeof(b), "%u с", (unsigned)s);
+  return b;
+}
 static bool pl_remote;                 // играет телефон, метаданные пришли по BLE
 static char pl_rtitle[64];
 static char pl_rartist[64];
@@ -486,21 +511,24 @@ static void draw_switch(float x, float y, bool on, float a) {
 }
 
 static void draw_detail_settings(float a, float dy) {
-  const float sy = 118 + dy;
-  jet_text(jet_font_16, "Яркость", 30, 86 + dy, C_TEXT, a, 0);
+  jet_text(jet_font_16, "Яркость", 30, 66 + dy, C_TEXT, a, 0, 0);
   char b[16];
   snprintf(b, sizeof(b), "%d%%", (int)(bright * 100 / 255));
-  jet_text(jet_font_16, b, 210, 86 + dy, C_TEXT2, a, 2);
+  jet_text(jet_font_16, b, 210, 66 + dy, C_TEXT2, a, 2, 0);
 
+  const float sy = 96 + dy;
   jet_rrect(28, sy, 212, sy + 8, 4, C_TRACK, a);
   const float kx = 28 + (bright / 255.0f) * 184;
   jet_rrect(28, sy, kx, sy + 8, 4, C_BLUE, a);
-  jet_circle(kx, sy + 4, 10, 0xFFFFFF, a);
+  jet_circle(kx, sy + 4, 9, 0xFFFFFF, a);
 
-  jet_text(jet_font_16, "Звук касаний", 30, 158 + dy, C_TEXT, a, 0);
-  draw_switch(180, 150 + dy, true, a);
-  jet_text(jet_font_16, "Вибрация", 30, 202 + dy, C_TEXT, a, 0);
-  draw_switch(180, 194 + dy, false, a);
+  jet_text(jet_font_16, "Экран", 30, 126 + dy, C_TEXT, a, 0, 0);
+  jet_text(jet_font_16, timeout_text(disp_timeout_s), 210, 126 + dy, C_TEXT2, a, 2, 0);
+
+  jet_text(jet_font_16, "Звук касаний", 30, 166 + dy, C_TEXT, a, 0, 0);
+  draw_switch(180, 154 + dy, sound_on, a);
+  jet_text(jet_font_16, "Вибрация", 30, 206 + dy, C_TEXT, a, 0, 0);
+  draw_switch(180, 194 + dy, vibro_on, a);
 }
 
 static void draw_detail_timer(float a, float dy) {
@@ -899,17 +927,35 @@ static void detail_update(float dt) {
   if (detail_app == 2) {
     bright = jet_brightness_get();  // яркость могли поменять по BLE
     if (jet_finger.down && (jet_finger.dragging || jet_finger.pressed)) {
-      if (jet_finger.y > 100 && jet_finger.y < 140 && jet_finger.x > 20 && jet_finger.x < 220) {
+      if (jet_finger.y > 82 && jet_finger.y < 116 && jet_finger.x > 20 && jet_finger.x < 220) {
         float v = (jet_finger.x - 28) / 184.0f;
         v = jet_clamp01(v);
         const uint8_t nv = (uint8_t)(20 + v * 235);
         if ((int)nv != (int)bright) {
           bright = nv;
           jet_brightness(bright);
-          jet_damage(20, 80, 220, 140);
+          jet_damage(20, 60, 220, 116);
         }
       }
     }
+    if (jet_finger.tap) {
+      const float x = jet_finger.x, y = jet_finger.y;
+      if (y > 116 && y < 146) {
+        timeout_idx = (timeout_idx + 1) % 4;
+        disp_timeout_s = TIMEOUTS[timeout_idx];
+        save_ui();
+        jet_damage(20, 112, 220, 150);
+      } else if (x > 168 && x < 232 && y > 146 && y < 184) {
+        sound_on = !sound_on;
+        save_ui();
+        jet_damage(168, 146, 232, 184);
+      } else if (x > 168 && x < 232 && y > 186 && y < 224) {
+        vibro_on = !vibro_on;
+        save_ui();
+        jet_damage(168, 186, 232, 224);
+      }
+    }
+    if (jet_finger.released) save_ui();
   }
   if (detail_app == 1) {
     static uint32_t last_steps;
@@ -1098,6 +1144,30 @@ static void detail_update(float dt) {
 }
 
 static void update(float dt) {
+  const bool disp_on = jet_display_is_on();
+  const bool boot = jet_boot_pressed();
+  if (boot) last_activity = jet_ms();
+  if (!disp_on) {
+    if (boot || jet_touch_present()) {
+      jet_display_on(true);
+      last_activity = jet_ms();
+      swallow_touch = true;
+      jet_damage_all();
+      JET_LOG("display: wake\n");
+    }
+    return;
+  }
+  if (swallow_touch) {
+    if (!jet_touch_present()) swallow_touch = false;
+    else return;  // касание, которым разбудили, не нажимает ничего
+  }
+  if (jet_finger.down || jet_finger.pressed) last_activity = jet_ms();
+  if (disp_timeout_s && (int32_t)(jet_ms() - last_activity) > (int32_t)disp_timeout_s * 1000) {
+    jet_display_on(false);
+    JET_LOG("display: off after %u s\n", (unsigned)disp_timeout_s);
+    return;
+  }
+
   clock_update();
   if (force_full) jet_damage_all();
   roll_set(fresh_clock);
@@ -1116,7 +1186,7 @@ static void update(float dt) {
     }
   }
 
-  if (jet_boot_pressed() && screen != SC_FACE && !trans_active) go(SC_FACE);
+  if (boot && screen != SC_FACE && !trans_active) go(SC_FACE);
 
   if (trans_active) {
     trans_t += dt;
@@ -1187,9 +1257,15 @@ void setup() {
   Serial.setTxTimeoutMs(0);
   delay(150);
   Serial.println("\nJetWatch fast UI (hw-refactor)");
+  ui_prefs.begin("ui", false);
+  bright = ui_prefs.getUChar("bright", 255);
+  disp_timeout_s = ui_prefs.getUShort("timeout", 30);
+  sound_on = ui_prefs.getBool("sound", true);
+  vibro_on = ui_prefs.getBool("vib", true);
+  for (int i = 0; i < 4; i++) if (TIMEOUTS[i] == disp_timeout_s) timeout_idx = i;
   roll_init();
   scroll_s.x = 0, scroll_s.target = 0, scroll_s.v = 0;
-  if (!jet_begin(update, draw, JetConfig{255, true})) {
+  if (!jet_begin(update, draw, JetConfig{(uint8_t)bright, true})) {
     Serial.println("jet_begin failed");
   }
   time_init();
@@ -1200,6 +1276,7 @@ void setup() {
   date_str[0] = 0;
   clock_update();
   jet_damage_all();
+  last_activity = jet_ms();
   ble_set_media_sink(ui_media_state);
   ble_ui_autostart();  // часы видны телефону сразу после загрузки
   JET_LOG("ui: ready, free heap %u, psram %u\n", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
@@ -1257,6 +1334,9 @@ static void serial_cmd() {
         break;
       case 'p':
         jet_display_on(!jet_display_is_on());
+        break;
+      case 'R':
+        steps_clear_all();
         break;
       case 'k':
         JET_LOG("steps: today %lu raw %lu\n", (unsigned long)steps_today(), (unsigned long)steps_raw());

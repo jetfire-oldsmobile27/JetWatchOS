@@ -240,6 +240,14 @@ static void handle_line(const char *s) {
       const timeval tv = {(time_t)t, 0};
       settimeofday(&tv, nullptr);
     }
+    const int tz = d["tz"] | 0;  // секунды к востоку от UTC
+    if (d["tz"].is<int>()) {
+      char tzs[24];
+      const int a = tz < 0 ? -tz : tz;
+      snprintf(tzs, sizeof(tzs), "UTC%c%d:%02d", tz >= 0 ? '-' : '+', a / 3600, (a % 3600) / 60);
+      setenv("TZ", tzs, 1);
+      tzset();
+    }
     JsonDocument r;
     reply(r, id, true);
   } else if (!strcmp(cmd, "bt")) {
@@ -255,6 +263,11 @@ static void handle_line(const char *s) {
     reply(r, id, true);
   } else if (!strcmp(cmd, "notify")) {
     JET_LOG("ble: notify app=%s title=%s\n", (const char *)(d["app"] | ""), (const char *)(d["title"] | ""));
+    JsonDocument r;
+    reply(r, id, true);
+  } else if (!strcmp(cmd, "steps_set")) {
+    const uint32_t n = d["steps"] | 0u;
+    steps_set_today(n);
     JsonDocument r;
     reply(r, id, true);
   } else if (!strcmp(cmd, "steps")) {

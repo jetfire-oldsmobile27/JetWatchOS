@@ -233,12 +233,15 @@ object WatchHub {
 
                 val totalToday = maxOf(hcToday, effectiveWatch.toLong())
 
-                if (hcToday > watchToday) {
-                    AppLog.i("HUB", "push steps to watch: watch=$watchToday phone=$hcToday")
+                // В часы отправляем итог за день (максимум из часов и телефона),
+                // а не только телефон: если часы сбросились в течение дня,
+                // накопленное значение не должно уменьшиться.
+                if (totalToday > watchToday) {
+                    AppLog.i("HUB", "push steps to watch: watch=$watchToday total=$totalToday phone=$hcToday")
                     runCatching {
-                        ble.request("steps_set", mapOf("steps" to hcToday))?.let { rr ->
+                        ble.request("steps_set", mapOf("steps" to totalToday))?.let { rr ->
                             if (rr.optBoolean("ok")) {
-                                _state.update { st -> st.copy(watchSteps = hcToday.toInt()) }
+                                _state.update { st -> st.copy(watchSteps = totalToday.toInt()) }
                             }
                         }
                     }.onFailure { AppLog.w("HUB", "steps_set failed: ${it.message}") }
