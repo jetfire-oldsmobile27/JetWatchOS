@@ -77,11 +77,11 @@ void haptics_click() {
 }
 
 void haptics_tick() {
-  play(6);  // Sharp Click 30% — лёгкий шаг прокрутки
+  play(5);  // Sharp Click 60% — шаг плитки/строки
 }
 
 void haptics_bump() {
-  play(3);  // Strong Click 30% — край списка или новый экран
+  play(2);  // Strong Click 60% — край списка или новый экран
 }
 
 void haptics_notify() {

@@ -131,6 +131,7 @@ static void roll_set(const char *s) {
   memcpy(clock_str, s, 5);
   roll_t = 0;
   roll_anim = true;
+  if (!trans_active && screen == SC_FACE && jet_display_is_on()) haptics_tick();
 }
 
 static float time_top() {
@@ -1108,7 +1109,7 @@ static void list_update(float dt) {
   }
   if (fabsf(list_scroll - last_list_scroll) > 0.05f) {
     static int list_tick = -9999;
-    const int ti = (int)(list_scroll / 44.0f);
+    const int ti = (int)((list_scroll + 56.0f) / 74.0f);
     if (ti != list_tick) {
       list_tick = ti;
       haptics_tick();
@@ -1214,7 +1215,7 @@ static void detail_update(float dt) {
     }
     if (fabsf(notif_scroll - notif_last_scroll) > 0.05f) {
       static int notif_tick = -9999;
-      const int ti = (int)(notif_scroll / 41.0f);
+      const int ti = (int)((notif_scroll + 64.0f) / 82.0f);
       if (ti != notif_tick) {
         notif_tick = ti;
         haptics_tick();
