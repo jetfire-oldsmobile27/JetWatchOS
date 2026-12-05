@@ -51,6 +51,7 @@ static const AppDef APPS[] = {
     {"Настройки", "Яркость и звук", C_BLUE, 2},
     {"Секундомер", "Точность до сотых", C_GREEN, 3},
     {"Музыка", "Сейчас играет", C_PURPLE, 4},
+    {"Телефон", "Связь с телефоном", C_BLUE, 5},
 };
 static const int APP_N = sizeof(APPS) / sizeof(APPS[0]);
 
@@ -309,6 +310,20 @@ static uint32_t pl_vol_at;
 static uint8_t pl_vol = 60;
 static bool pl_like[PL_N];
 static int pl_last_sec = -1;
+
+// ---------------- Bluetooth / телефон: состояние (радио подключим следующим шагом) ----------------
+static int bt_state;          // 0 — выключен, 1 — ищем телефон, 2 — подключён
+static float bt_left = 120;   // секунд окна поиска
+static uint32_t bt_sure_at;   // первое нажатие «Отключить»: до этого момента второе подтверждает
+static bool bt_unpair_armed;
+
+static void bt_set_state(int st) {
+  bt_state = st;
+  bt_unpair_armed = false;
+  bt_sure_at = 0;
+  if (st == 1) bt_left = 120;
+  jet_damage(0, 64, JET_W - 1, JET_H - 1);
+}
 static uint8_t battery_pct = 100;
 static uint32_t battery_at;
 
@@ -358,10 +373,17 @@ static void draw_icon(int id, float cx, float cy, uint32_t c, float a) {
       jet_line(cx, cy + 1, cx, cy - 5, 1.8f, c, a);
       jet_line(cx, cy - 10, cx, cy - 12, 2, c, a);
       break;
-    default:  // нота
+    case 4:  // нота
       jet_circle(cx - 4, cy + 6, 4.2f, c, a);
       jet_line(cx, cy + 6, cx, cy - 9, 1.8f, c, a);
       jet_line(cx, cy - 9, cx + 7, cy - 5, 1.8f, c, a);
+      break;
+    default:  // Bluetooth
+      jet_line(cx, cy - 9, cx, cy + 9, 1.8f, c, a);
+      jet_line(cx, cy - 9, cx + 7, cy - 3, 1.8f, c, a);
+      jet_line(cx + 7, cy - 3, cx - 7, cy + 5, 1.8f, c, a);
+      jet_line(cx, cy + 9, cx + 7, cy + 3, 1.8f, c, a);
+      jet_line(cx + 7, cy + 3, cx - 7, cy - 5, 1.8f, c, a);
       break;
   }
 }
@@ -602,6 +624,64 @@ static void draw_detail_music(float a, float dy) {
   }
 }
 
+static void draw_bt_rune(float cx, float cy, float k, uint32_t c, float a) {
+  jet_line(cx, cy - 10 * k, cx, cy + 10 * k, 2.0f * k, c, a);
+  jet_line(cx, cy - 10 * k, cx + 7 * k, cy - 3 * k, 2.0f * k, c, a);
+  jet_line(cx + 7 * k, cy - 3 * k, cx - 7 * k, cy + 5 * k, 2.0f * k, c, a);
+  jet_line(cx, cy + 10 * k, cx + 7 * k, cy + 3 * k, 2.0f * k, c, a);
+  jet_line(cx + 7 * k, cy + 3 * k, cx - 7 * k, cy - 5 * k, 2.0f * k, c, a);
+}
+
+static void draw_phone_button(float dy, float a, const char *label, uint32_t fill, uint32_t ink) {
+  jet_rrect(28, 194 + dy, 212, 232 + dy, 19, fill, a);
+  jet_text(jet_font_16, label, 120, 205 + dy, ink, a, 1, -1);
+}
+
+static void draw_detail_phone(float a, float dy) {
+  // шапка рисуется в draw_detail; тут — состояние
+  if (bt_state == 0) {
+    jet_circle(120, 112 + dy, 32, 0x1A1A1D, a);
+    draw_bt_rune(120, 112 + dy, 1.7f, C_TEXT3, a);
+    jet_text(jet_font_16, "Bluetooth выключен", 120, 158 + dy, C_TEXT, a, 1, 0);
+    jet_text(jet_font_12, "Подключите часы к телефону", 120, 178 + dy, C_TEXT2, a, 1, 0);
+    draw_phone_button(dy, a, "Включить", C_BLUE, 0x081A2E);
+  } else if (bt_state == 1) {
+    static const char *STEPS[3] = {"Включите Bluetooth", "Откройте приложение", "Нажмите Pair"};
+    for (int i = 0; i < 3; i++) {
+      const float y = 82 + 28 * i + dy;
+      const bool done = i < 2;
+      jet_circle(46, y, 14, done ? C_GREEN : 0x24242A, a);
+      if (done) {
+        jet_line(40, y, 44, y + 4, 2.0f, 0x06210F, a);
+        jet_line(44, y + 4, 53, y - 5, 2.0f, 0x06210F, a);
+      } else {
+        char n[2] = {(char)('1' + i), 0};
+        jet_text(jet_font_16, n, 46, y - 9, C_TEXT, a, 1, -1);
+      }
+      const int sw = jet_text_width(jet_font_16, STEPS[i]);
+      const float ssc = sw > 160 ? 160.0f / sw : 1.0f;
+      jet_text(jet_font_16, STEPS[i], 70, y - jet_text_mid(jet_font_16, STEPS[i]) * ssc,
+               done ? C_TEXT2 : C_TEXT, a, 0, 0, ssc);
+    }
+    const float left = bt_left < 0 ? 0 : bt_left;
+    const float k = 1.0f - left / 120.0f;
+    jet_rrect(30, 166 + dy, 210, 172 + dy, 3, 0x26262C, a);
+    jet_rrect(30, 166 + dy, 30 + 180 * k, 172 + dy, 3, C_BLUE, a);
+    char t[32];
+    snprintf(t, sizeof(t), "Осталось %d:%02d", (int)left / 60, (int)left % 60);
+    jet_text(jet_font_12, t, 120, 182 + dy, C_TEXT2, a, 1, 0);
+    draw_phone_button(dy, a, "Отмена", 0x222227, C_TEXT);
+  } else {
+    jet_circle(120, 100 + dy, 32, C_GREEN, a);
+    jet_line(108, 100 + dy, 116, 108 + dy, 2.6f, 0x06210F, a);
+    jet_line(116, 108 + dy, 134, 90 + dy, 2.6f, 0x06210F, a);
+    jet_text(jet_font_16, "Телефон подключён", 120, 150 + dy, C_TEXT, a, 1, 0);
+    jet_text(jet_font_12, "iPhone - только что", 120, 170 + dy, C_TEXT2, a, 1, 0);
+    if (bt_unpair_armed) draw_phone_button(dy, a, "Ещё раз", 0x8B1E1E, 0xFFFFFF);
+    else draw_phone_button(dy, a, "Отключить", 0x222227, 0xFF8A80);
+  }
+}
+
 static void draw_detail(float a, float dy) {
   if (a <= 0.002f) return;
   // кнопка назад
@@ -620,6 +700,7 @@ static void draw_detail(float a, float dy) {
     case 2: draw_detail_settings(a, dy); break;
     case 3: draw_detail_timer(a, dy); break;
     case 4: draw_detail_music(a, dy); break;
+    case 5: draw_detail_phone(a, dy); break;
     default: break;
   }
 }
@@ -792,6 +873,21 @@ static void detail_update(float dt) {
       jet_damage(24, 96, 216, 150);
     }
   }
+  if (detail_app == 5) {
+    if (bt_state == 1) {
+      bt_left -= dt;
+      if (bt_left <= 0) {
+        bt_left = 0;
+        bt_set_state(0);
+      } else {
+        jet_damage(28, 160, 212, 192);
+      }
+    }
+    if (bt_unpair_armed && jet_ms() - bt_sure_at > 3000) {
+      bt_unpair_armed = false;
+      jet_damage(24, 188, 216, 238);
+    }
+  }
   if (detail_app == 4) {
     const PlTrack &tr = PL_TRACKS[pl_track];
     if (music_play) {
@@ -852,6 +948,19 @@ static void detail_update(float dt) {
     if (detail_app == 3 && fabsf(x - 120) < 34 && fabsf(y - 214) < 34) {
       timer_run = !timer_run;
       jet_damage(80, 180, 160, 239);
+    }
+    if (detail_app == 5 && x > 28 && x < 212 && y > 194 && y < 232) {
+      if (bt_state == 0) {
+        bt_set_state(1);
+      } else if (bt_state == 1) {
+        bt_set_state(0);
+      } else if (bt_unpair_armed) {
+        bt_set_state(0);
+      } else {
+        bt_unpair_armed = true;
+        bt_sure_at = jet_ms();
+        jet_damage(24, 188, 216, 238);
+      }
     }
     if (detail_app == 4) {
       const float dx = x - 120, dyy = y - 126;
@@ -1020,6 +1129,7 @@ static void serial_cmd() {
       case 'f': go(SC_FACE); break;
       case 'l': go(SC_LIST); break;
       case 's': open_app(1); break;
+      case 'c': open_app(5); break;
       case 't': open_app(3); break;
       case 'm': open_app(4); break;
       case 'd': open_app(2); break;
@@ -1035,6 +1145,10 @@ static void serial_cmd() {
         break;
       case 'p':
         jet_display_on(!jet_display_is_on());
+        break;
+      case 'b':
+        bt_set_state((bt_state + 1) % 3);
+        JET_LOG("bt ui state %d\n", bt_state);
         break;
       case 'x':
         force_full = !force_full;
