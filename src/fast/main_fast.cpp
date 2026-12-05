@@ -406,6 +406,7 @@ static bool tmr_done_static;
 static float tmr_sweep_prev;
 static uint32_t tmr_pulse_at;
 static bool tmr_dial_drag, tmr_inertia;
+static JetSpring tab_s;
 static float tmr_prev_angle, tmr_accum, tmr_vel;
 
 static void tmr_tick(float dt) {
@@ -716,14 +717,13 @@ static void draw_detail_settings(float a, float dy) {
   draw_switch(180, 194 + dy, vibro_on, a);
 }
 
-static void draw_tab(float x0, float x1, bool on, const char *label, float a, float dy) {
-  jet_rrect(x0, 54 + dy, x1, 82 + dy, 14, on ? 0x2E2A36 : 0x17171A, a);
-  jet_text(jet_font_12, label, (x0 + x1) * 0.5f, 62 + dy, on ? C_TEXT : C_TEXT2, a, 1, 0);
-}
-
 static void draw_detail_timer(float a, float dy) {
-  draw_tab(14, 114, tm_mode == 0, "Секундомер", a, dy);
-  draw_tab(126, 226, tm_mode == 1, "Таймер", a, dy);
+  // слайдер-вкладка с плавным бегунком
+  jet_rrect(14, 54 + dy, 226, 82 + dy, 14, 0x17171A, a);
+  const float tx = 16 + tab_s.x * 106.0f;
+  jet_rrect(tx, 56 + dy, tx + 102, 80 + dy, 12, 0x2E2A36, a);
+  jet_text(jet_font_12, "Секундомер", 68, 62 + dy, tm_mode == 0 ? C_TEXT : C_TEXT2, a, 1, 0);
+  jet_text(jet_font_12, "Таймер", 174, 62 + dy, tm_mode == 1 ? C_TEXT : C_TEXT2, a, 1, 0);
 
   if (tm_mode == 0) {
     const int cs = (int)(stopwatch * 100) % 100;
@@ -747,7 +747,7 @@ static void draw_detail_timer(float a, float dy) {
     return;
   }
 
-  const float cx = 120, cy = 140 + dy, R = 56;
+  const float cx = 120, cy = 144 + dy, R = 54;
   const float total = fmaxf(1.0f, tmr_dur);
   const float frac = jet_clamp01(tmr_left / total);
   const bool flash = tmr_flash_until > (uint32_t)jet_ms() && ((tmr_flash_until - (uint32_t)jet_ms()) / 90) % 2 == 0;
@@ -1426,10 +1426,14 @@ static void detail_update(float dt) {
     }
   }
   if (detail_app == 3) {
+    const float before = tab_s.x;
+    jet_spring_run(tab_s, jet_spring(0.5f, 0.9f), dt);
+    if (fabsf(tab_s.x - before) > 0.001f) jet_damage(12, 52, 228, 84);
     if (jet_finger.tap && jet_finger.y < 86) {
       const int m = jet_finger.x < 120 ? 0 : 1;
       if (m != tm_mode) {
         tm_mode = m;
+        tab_s.target = m;
         tmr_dial_drag = tmr_inertia = false;
         haptics_click();
         jet_damage_all();
@@ -1456,7 +1460,7 @@ static void detail_update(float dt) {
         }
       }
     } else {
-      const float cx = 120, cy = 140, R = 56;
+      const float cx = 120, cy = 144, R = 54;
       const float ang = jet_clamp01(tmr_dur / (180 * 60.0f)) * 6.2831853f;
       const float kx = cx + sinf(ang) * R, ky = cy - cosf(ang) * R;
       const float pdx = jet_finger.x - kx, pdy = jet_finger.y - ky;
@@ -1519,7 +1523,7 @@ static void detail_update(float dt) {
           tmr_run = !tmr_run;
           haptics_click();
           jet_damage_all();
-        } else if ((x - 30) * (x - 30) + (y - 140) * (y - 140) < 30 * 30) {
+        } else if ((x - 30) * (x - 30) + (y - 144) * (y - 144) < 30 * 30) {
           tmr_run = false;
           tmr_left = tmr_dur;
           tmr_flash_until = 0;
@@ -1751,13 +1755,9 @@ static void detail_update(float dt) {
 
   if (jet_finger.tap) {
     const float x = jet_finger.x, y = jet_finger.y;
-    if (x < 64 && y < 72) {
+    if ((x - 34) * (x - 34) + (y - 30) * (y - 30) < 26 * 26) {
       go(SC_LIST);
       return;
-    }
-    if (detail_app == 3 && fabsf(x - 120) < 34 && fabsf(y - 214) < 34) {
-      timer_run = !timer_run;
-      jet_damage(80, 180, 160, 239);
     }
     if (detail_app == 5 && x > 28 && x < 212 && y > 194 && y < 232) {
       const int st = ble_ui_state();
@@ -2161,6 +2161,7 @@ static void serial_cmd() {
       case 't': open_app(3); break;
       case 'T':
         tm_mode = tm_mode ? 0 : 1;
+        tab_s.target = tm_mode;
         jet_damage_all();
         break;
       case 'F':
