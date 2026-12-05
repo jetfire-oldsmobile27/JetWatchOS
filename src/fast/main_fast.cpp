@@ -60,6 +60,7 @@ static const AppDef APPS[] = {
     {"Телефон", "Связь с телефоном", C_BLUE, 5},
     {"Уведомления", "Нет новых", C_GREEN, 6},
     {"Будильник", "07:00 · выкл", C_ACCENT, 7},
+    {"Помодоро", "Фокус 25 мин", 0xF04A2A, 8},
 };
 static const int APP_N = sizeof(APPS) / sizeof(APPS[0]);
 
@@ -379,6 +380,53 @@ static void open_notifications() {
   }
 }
 
+// ---------------- Pomodoro ----------------
+enum { PM_FOCUS, PM_SHORT, PM_LONG };
+static int pm_mode = PM_FOCUS;
+static bool pm_run;
+static float pm_left = 25 * 60.0f;
+static int pm_sec_seen = -1;
+static int pm_done;
+static bool pm_auto;
+static uint8_t pm_alert_n;
+static uint32_t pm_alert_at;
+static const uint16_t PM_MIN[3] = {25, 5, 15};
+static const uint32_t PM_COL[3] = {0xF04A2A, 0x3D8BF2, 0x9466FF};
+static const char *const PM_NAME[3] = {"Фокус", "Перерыв", "Длинный перерыв"};
+
+static void pm_set_mode(int m) {
+  pm_mode = m;
+  pm_left = PM_MIN[m] * 60.0f;
+  pm_sec_seen = -1;
+}
+
+static void pm_tick(float dt) {
+  if (pm_run) {
+    pm_left -= dt;
+    if (pm_left <= 0) {
+      pm_left = 0;
+      pm_alert_n = 3;
+      pm_alert_at = 0;
+      if (pm_mode == PM_FOCUS) {
+        pm_done++;
+        pm_set_mode((pm_done % 4 == 0) ? PM_LONG : PM_SHORT);
+      } else {
+        pm_set_mode(PM_FOCUS);
+      }
+      pm_run = pm_auto;
+      if (jet_display_is_on()) jet_damage_all();
+    } else if ((int)pm_left != pm_sec_seen) {
+      pm_sec_seen = (int)pm_left;
+      if (jet_display_is_on()) jet_damage(0, 48, JET_W - 1, 210);
+    }
+  }
+  if (pm_alert_n && (uint32_t)jet_ms() >= pm_alert_at) {
+    pm_alert_at = jet_ms() + 250;
+    pm_alert_n--;
+    haptics_notify();
+  }
+}
+
 // ---------------- состояние ----------------
 static float list_scroll;
 static float last_list_scroll;
@@ -549,12 +597,18 @@ static void draw_icon(int id, float cx, float cy, uint32_t c, float a) {
       jet_circle(cx, cy - 11, 1.6f, c, a);
       jet_circle(cx, cy + 9, 2.6f, c, a);
       break;
-    default:  // будильник
+    case 7:  // будильник
       jet_ring(cx, cy + 1, 8, 2, 1.0f, c, 0, a);
       jet_line(cx, cy + 1, cx, cy - 4, 1.6f, c, a);
       jet_line(cx, cy + 1, cx + 4, cy + 3, 1.6f, c, a);
       jet_circle(cx - 7, cy - 8, 2.4f, c, a);
       jet_circle(cx + 7, cy - 8, 2.4f, c, a);
+      break;
+    default:  // помидор-таймер
+      jet_circle(cx, cy + 1, 8, c, a);
+      jet_circle(cx, cy - 8, 2, c, a);
+      jet_line(cx - 3, cy - 6, cx, cy - 10, 1.6f, c, a);
+      jet_line(cx + 3, cy - 6, cx, cy - 10, 1.6f, c, a);
       break;
   }
 }
@@ -596,6 +650,7 @@ static void draw_app_row(int i, float y, float a, bool pressed) {
   else if (i == 6) snprintf(sub, sizeof(sub), notif_unread ? "%d новых" : "Нет новых", notif_unread);
   else if (i == 7) snprintf(sub, sizeof(sub), "%02u:%02u · %s", alarm_minutes() / 60, alarm_minutes() % 60,
                              alarm_enabled() ? "вкл" : "выкл");
+  else if (i == 8) snprintf(sub, sizeof(sub), "%s · %d:%02d", PM_NAME[pm_mode], (int)pm_left / 60, (int)pm_left % 60);
   jet_text(jet_font_12, (i == 1 || i >= 6) ? sub : d.sub, 68, y + 42, C_TEXT2, a, 0, bg);
   // шеврон внутри плитки, а не на самой кромке
   jet_line(220, y + 26, 226, y + 32, 1.8f, C_TEXT3, a);
@@ -941,6 +996,8 @@ static void draw_banner() {
 }
 
 static bool dial_drag;
+static float dial_prev_angle;
+static float dial_accum;
 
 static void draw_detail_alarm(float a, float dy) {
   const float cx = 120, cy = 132 + dy, R = 72;
@@ -1021,6 +1078,38 @@ static void draw_alarm_ring() {
   jet_text(jet_font_16, "Выключить", 120, 157, 0x2A1204, in, 1, -1);
 }
 
+static void draw_detail_pomodoro(float a, float dy) {
+  const float cx = 120, cy = 132 + dy, R = 74;
+  const uint32_t col = PM_COL[pm_mode];
+  const float total = PM_MIN[pm_mode] * 60.0f;
+  const float frac = jet_clamp01(pm_left / total);
+  jet_ring(cx, cy, R, 5, 0, 0, 0x232428, a);
+  jet_ring(cx, cy, R, 5, frac, col, 0, a);
+
+  char t[8];
+  snprintf(t, sizeof(t), "%d:%02d", (int)pm_left / 60, (int)pm_left % 60);
+  text_mid(jet_font_40, t, cx, cy - 4, C_TEXT, a);
+  jet_text(jet_font_12, PM_NAME[pm_mode], cx, cy + 30, col, a, 1, 0);
+
+  int done = pm_done % 4;
+  if (done == 0 && pm_mode == PM_LONG) done = 4;
+  for (int i = 0; i < 4; i++) {
+    jet_circle(cx - 18 + i * 12, 188 + dy, 3, i < done ? col : 0x34343A, a);
+  }
+
+  // сброс
+  jet_circle(30, cy, 15, 0x222227, a);
+  jet_ring(30, cy, 7, 1.8f, 0.78f, C_TEXT2, 0, a);
+  jet_triangle(34, cy - 11, 27, cy - 8, 31, cy - 3, C_TEXT2, a);
+  // пропуск
+  jet_circle(210, cy, 15, 0x222227, a);
+  jet_triangle(206, cy - 6, 206, cy + 6, 214, cy, C_TEXT, a);
+  jet_rrect(214, cy - 6, 216, cy + 6, 1, C_TEXT, a);
+
+  jet_rrect(54, 206, 186, 236, 15, col, a);
+  jet_text(jet_font_16, pm_run ? "Пауза" : "Старт", 120, 215, 0x210F0A, a, 1, -1);
+}
+
 static void draw_detail(float a, float dy) {
   if (a <= 0.002f) return;
   // кнопка назад
@@ -1049,6 +1138,7 @@ static void draw_detail(float a, float dy) {
     case 5: draw_detail_phone(a, dy); break;
     case 6: draw_detail_notifications(a, dy); break;
     case 7: draw_detail_alarm(a, dy); break;
+    case 8: draw_detail_pomodoro(a, dy); break;
     default: break;
   }
 }
@@ -1123,6 +1213,10 @@ static void open_app(int i) {
     music_play = true;
     pl_marq_track = -1;
     pl_last_sec = -1;
+  }
+  if (i == 8) {
+    if (pm_left <= 0) pm_set_mode(PM_FOCUS);
+    jet_damage_all();
   }
   if (i == 6) {
     notif_unread = 0;
@@ -1331,14 +1425,52 @@ static void detail_update(float dt) {
       }
     }
   }
+  if (detail_app == 8) {
+    const float dx = jet_finger.x - 120, dyy = jet_finger.y - 132;
+    if (jet_finger.tap) {
+      const float x = jet_finger.x, y = jet_finger.y;
+      const float rdx = x - 30, rdy = y - 132, sdx = x - 210, sdy = y - 132;
+      if (y > 200) {
+        if (!pm_run && pm_left <= 0) pm_set_mode(pm_mode);
+        pm_run = !pm_run;
+        haptics_click();
+        jet_damage_all();
+      } else if (rdx * rdx + rdy * rdy < 24 * 24) {
+        pm_set_mode(pm_mode);
+        pm_run = false;
+        pm_alert_n = 0;
+        haptics_bump();
+        jet_damage_all();
+      } else if (sdx * sdx + sdy * sdy < 24 * 24) {
+        pm_set_mode(pm_mode == PM_FOCUS ? PM_SHORT : PM_FOCUS);
+        pm_run = false;
+        pm_alert_n = 0;
+        haptics_click();
+        jet_damage_all();
+      }
+    }
+  }
   if (detail_app == 7) {
     const float dx = jet_finger.x - 120, dyy = jet_finger.y - 132;
     const float dist = sqrtf(dx * dx + dyy * dyy);
-    if (jet_finger.pressed && dist > 36 && dist < 90 && jet_finger.y < 204) dial_drag = true;
+    if (jet_finger.pressed && dist > 36 && dist < 90 && jet_finger.y < 204) {
+      dial_drag = true;
+      dial_prev_angle = atan2f(dx, -dyy);
+      dial_accum = alarm_minutes();
+    }
     if (dial_drag && jet_finger.down && jet_finger.y < 205) {
-      float an = atan2f(dx, -dyy);
-      if (an < 0) an += 6.2831853f;
-      int m = (int)(an / 6.2831853f * 1440.0f / 5.0f + 0.5f) * 5 % 1440;
+      const float an = atan2f(dx, -dyy);
+      float d = an - dial_prev_angle;
+      while (d > 3.14159265f) d -= 6.2831853f;
+      while (d < -3.14159265f) d += 6.2831853f;
+      dial_prev_angle = an;
+      // «нарастание»: медленно — 1 минута на ~4,5 px дуги, быстро — до 4× больше
+      const float arc = d * 72.0f;
+      const float gain = 1.0f + 3.0f * jet_clamp01(fabsf(arc) / 9.0f);
+      dial_accum += arc * 0.22f * gain;
+      while (dial_accum < 0) dial_accum += 1440.0f;
+      while (dial_accum >= 1440.0f) dial_accum -= 1440.0f;
+      const int m = ((int)(dial_accum + 0.5f)) % 1440;
       if (m != (int)alarm_minutes()) {
         const int old = alarm_minutes();
         alarm_set_minutes((uint16_t)m);
@@ -1605,6 +1737,7 @@ static void update(float dt) {
     alarm_ui_on = false;
     jet_damage_all();
   }
+  pm_tick(dt);
   const bool disp_on = jet_display_is_on();
   const bool boot = jet_boot_pressed();
   if (boot) last_activity = jet_ms();
@@ -1806,6 +1939,9 @@ static void serial_cmd() {
       case 'c': open_app(5); break;
       case 'a':
         open_app(7);
+        break;
+      case 'o':
+        open_app(8);
         break;
       case 'A':
         alarm_force_ring();
