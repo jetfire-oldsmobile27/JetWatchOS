@@ -370,11 +370,14 @@ static void draw_app_row(int i, float y, float a, bool pressed) {
   const uint32_t bg = pressed ? C_CARD_PRESS : C_CARD;
   jet_circle(40, y + 32, 20, mix(bg, d.color, 0.16f), a);
   draw_icon(d.icon, 40, y + 32, d.color, a);
-  jet_text(jet_font_24, d.name, 68, y + 9, C_TEXT, a, 0, bg);
+  const int bw = jet_text_width(jet_font_24, d.name);
+  const float sc = bw > 136 ? 136.0f / bw : 1.0f;
+  jet_text(jet_font_24, d.name, 68, y + 9 + (jet_font_24.line - jet_font_24.line * sc) * 0.5f,
+           C_TEXT, a, 0, bg, sc);
   jet_text(jet_font_12, d.sub, 68, y + 42, C_TEXT2, a, 0, bg);
-  // шеврон у самого края, чтобы длинные названия не наезжали
-  jet_line(225, y + 26, 231, y + 32, 1.8f, C_TEXT3, a);
-  jet_line(231, y + 32, 225, y + 38, 1.8f, C_TEXT3, a);
+  // шеврон внутри плитки, а не на самой кромке
+  jet_line(220, y + 26, 226, y + 32, 1.8f, C_TEXT3, a);
+  jet_line(226, y + 32, 220, y + 38, 1.8f, C_TEXT3, a);
 }
 
 static void draw_list(float a, float dy) {
@@ -464,7 +467,11 @@ static void draw_detail(float a, float dy) {
   jet_line(40, 32 + dy, 33, 40 + dy, 2, C_TEXT, a);
   jet_line(33, 40 + dy, 40, 48 + dy, 2, C_TEXT, a);
   if (detail_app >= 0) {
-    jet_text(jet_font_24, APPS[detail_app].name, 130, 28 + dy, C_TEXT, a, 1);
+    const char *name = APPS[detail_app].name;
+    const int bw = jet_text_width(jet_font_24, name);
+    const float sc = bw > 155 ? 155.0f / bw : 1.0f;
+    jet_text(jet_font_24, name, 136, 28 + dy + (jet_font_24.line - jet_font_24.line * sc) * 0.5f,
+             C_TEXT, a, 1, 0, sc);
   }
   switch (detail_app) {
     case 1: draw_detail_steps(a, dy); break;

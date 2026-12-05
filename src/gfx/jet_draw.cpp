@@ -392,7 +392,7 @@ static inline int nib(const uint8_t *row, int i) {
   return (i & 1) ? (b & 0xF) : (b >> 4);
 }
 
-void jet_mask(const JetMask &m, float x, float y, uint32_t rgb, float alpha, int32_t bg) {
+void jet_mask(const JetMask &m, float x, float y, uint32_t rgb, float alpha, int32_t bg, float scale) {
   if (m.w <= 0 || m.h <= 0) return;
   const Paint P = paint(rgb, alpha);
   if (!P.A) return;
@@ -400,6 +400,49 @@ void jet_mask(const JetMask &m, float x, float y, uint32_t rgb, float alpha, int
   const int Y = (int)floorf(y);
   const float fy = y - Y;
   const int w = m.w;
+
+  // Масштаб (сжатие длинных подписей): билинейная выборка маски
+  if (scale < 0.999f || scale > 1.001f) {
+    if (scale < 0.2f) return;
+    const int dw = (int)ceilf(w * scale), dh = (int)ceilf(m.h * scale);
+    const float inv = 1.0f / scale;
+    for (int j = 0; j < dh; j++) {
+      const int yy = Y + j;
+      if (yy < 0 || yy >= JET_H) continue;
+      int cx0, cx1;
+      if (!clip_row(yy, cx0, cx1)) continue;
+      float sy = (j + 0.5f) * inv - 0.5f;
+      int r0 = (int)floorf(sy);
+      float wy = sy - r0;
+      int r1 = r0 + 1;
+      if (r0 < 0) r0 = 0, wy = 0;
+      if (r1 < 0) r1 = 0;
+      if (r0 >= m.h) r0 = m.h - 1;
+      if (r1 >= m.h) r1 = m.h - 1;
+      const uint8_t *s0 = m.bits + r0 * ((w + 1) >> 1);
+      const uint8_t *s1 = m.bits + r1 * ((w + 1) >> 1);
+      uint16_t *row = jfb + yy * JET_W;
+      for (int i = 0; i < dw; i++) {
+        const int xx = X + i;
+        if (xx < cx0 || xx > cx1) continue;
+        float sx = (i + 0.5f) * inv - 0.5f;
+        int c0 = (int)floorf(sx);
+        float wx = sx - c0;
+        int c1 = c0 + 1;
+        if (c0 < 0) c0 = 0, wx = 0;
+        if (c1 < 0) c1 = 0;
+        if (c0 >= w) c0 = w - 1;
+        if (c1 >= w) c1 = w - 1;
+        const float v00 = nib(s0, c0), v10 = nib(s0, c1);
+        const float v01 = nib(s1, c0), v11 = nib(s1, c1);
+        const float v = (v00 * (1 - wx) + v10 * wx) * (1 - wy) + (v01 * (1 - wx) + v11 * wx) * wy;
+        if (v < 0.2f) continue;
+        const int a = (int)((v * 17.0f * P.A) / 255.0f + 0.5f);
+        if (a) blend_px(row + xx, P, a > 256 ? 256 : a);
+      }
+    }
+    return;
+  }
 
   // Буквы на сплошном фоне: 16 готовых цветов, запись без чтения и смешивания
   if (bg >= 0 && P.A >= 256 && fy < 0.001f) {
@@ -459,7 +502,7 @@ void jet_mask(const JetMask &m, float x, float y, uint32_t rgb, float alpha, int
   }
 }
 
-int jet_text_width(const JetFont &f, const char *s) {
+int jet_text_width(const JetFont &f, const char *s, float scale) {
   int w = 0;
   while (*s) {
     const uint32_t cp = jet_utf8_next(s);
@@ -467,11 +510,12 @@ int jet_text_width(const JetFont &f, const char *s) {
     if (m) w += m->adv;
     else if (cp == ' ') w += f.size / 3;
   }
-  return w;
+  return (int)(w * scale + 0.5f);
 }
 
-void jet_text(const JetFont &f, const char *s, float x, float y, uint32_t rgb, float alpha, int align, int32_t bg) {
-  int total = jet_text_width(f, s);
+void jet_text(const JetFont &f, const char *s, float x, float y, uint32_t rgb, float alpha, int align, int32_t bg,
+              float scale) {
+  int total = jet_text_width(f, s, scale);
   float pen = align == 1 ? x - total * 0.5f : align == 2 ? x - total : x;
   while (*s) {
     const uint32_t cp = jet_utf8_next(s);
@@ -480,8 +524,8 @@ void jet_text(const JetFont &f, const char *s, float x, float y, uint32_t rgb, f
       if (cp == ' ') pen += f.size / 3;
       continue;
     }
-    jet_mask(*m, pen + m->ox, y + m->oy, rgb, alpha, bg);
-    pen += m->adv;
+    jet_mask(*m, pen + m->ox * scale, y + m->oy * scale, rgb, alpha, bg, scale);
+    pen += m->adv * scale;
   }
 }
 

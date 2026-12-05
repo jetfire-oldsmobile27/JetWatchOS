@@ -53,7 +53,8 @@ void jet_ring(float cx, float cy, float r, float w, float frac, uint32_t rgb, ui
 // Arc between angles a0..a1 (radians, 0 = 12 o'clock, clockwise), thickness 2*hw.
 void jet_arc(float cx, float cy, float r, float hw, float a0, float a1, uint32_t rgb, float alpha = 1);
 // bg >= 0 — текст лежит на сплошном фоне bg: буквы считаются готовыми цветами (без смешивания)
-void jet_mask(const JetMask &m, float x, float y, uint32_t rgb, float alpha = 1, int32_t bg = -1);
+void jet_mask(const JetMask &m, float x, float y, uint32_t rgb, float alpha = 1, int32_t bg = -1,
+              float scale = 1);
 // Обрезка всех дальнейших фигур прямоугольником (сбрасывается jet_clip_clear)
 void jet_clip(int x0, int y0, int x1, int y1);
 void jet_clip_clear();
@@ -61,8 +62,8 @@ void jet_clip_clear();
 // Дешевле, чем альфа на каждый пиксель. Сбросить jet_dim(1).
 void jet_dim(float k);
 void jet_text(const JetFont &f, const char *s, float x, float y, uint32_t rgb, float alpha = 1, int align = 0,
-              int32_t bg = -1);
-int jet_text_width(const JetFont &f, const char *s);
+              int32_t bg = -1, float scale = 1);
+int jet_text_width(const JetFont &f, const char *s, float scale = 1);
 float jet_text_mid(const JetFont &f, const char *s);
 
 // ---------------- display ----------------
