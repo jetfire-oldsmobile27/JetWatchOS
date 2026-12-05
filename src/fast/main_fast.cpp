@@ -285,6 +285,29 @@ static bool timer_run;
 static float stopwatch;
 static bool music_play = true;
 static float music_t;
+
+// ---------------- музыка: состояние (звук подключим на следующем шаге) ----------------
+struct PlTrack {
+  const char *title;
+  const char *artist;
+  float len;
+};
+static const PlTrack PL_TRACKS[] = {
+    {"Midnight City", "M83", 244.0f},
+    {"Ветер", "Дельфин", 215.0f},
+    {"Sunset Lover", "Petit Biscuit", 201.0f},
+    {"Ночной эфир", "Мумий Тролль", 238.0f},
+};
+static const int PL_N = sizeof(PL_TRACKS) / sizeof(PL_TRACKS[0]);
+static int pl_track;
+static float pl_pos;
+static float pl_wave;
+static float pl_marq, pl_marq_wait = 1.5f;
+static int pl_marq_track = -1;
+static bool pl_vol_open;
+static uint8_t pl_vol = 60;
+static bool pl_like[PL_N];
+static int pl_last_sec = -1;
 static uint8_t battery_pct = 100;
 static uint32_t battery_at;
 
@@ -446,18 +469,128 @@ static void draw_detail_timer(float a, float dy) {
   }
 }
 
-static void draw_detail_music(float a, float dy) {
-  jet_text(jet_font_24, "Midnight City", 120, 84 + dy, C_TEXT, a, 1);
-  jet_text(jet_font_12, "M83 - Hurry Up, We're Dreaming", 120, 112 + dy, C_TEXT2, a, 1);
-  const int bars = 13;
-  for (int i = 0; i < bars; i++) {
-    const float h = 8 + (sinf(music_t * 3.1f + i * 0.7f) * 0.5f + 0.5f) * (music_play ? 42 : 6);
-    const float x = 32 + i * 14;
-    jet_rrect(x, 210 + dy - h, x + 7, 210 + dy, 3.5f, i == 6 ? C_PURPLE : 0x6A4A8A, a);
+// ---------------- музыка: плеер ----------------
+#define PL_PRIMARY 0xE9DDFF
+#define PL_INK 0x210F48
+#define PL_TRACK 0x2B2634
+#define PL_SMALL 0x2A2433
+#define PL_LIKE 0xFF8BCB
+
+static void icon_play(float cx, float cy, float s, uint32_t c, float a) {
+  jet_triangle(cx - s * 0.42f, cy - s * 0.55f, cx - s * 0.42f, cy + s * 0.55f, cx + s * 0.55f, cy, c, a);
+}
+static void icon_pause(float cx, float cy, float s, uint32_t c, float a) {
+  jet_rrect(cx - s * 0.34f, cy - s * 0.5f, cx - s * 0.1f, cy + s * 0.5f, 1.2f, c, a);
+  jet_rrect(cx + s * 0.1f, cy - s * 0.5f, cx + s * 0.34f, cy + s * 0.5f, 1.2f, c, a);
+}
+static void icon_prev(float cx, float cy, float s, uint32_t c, float a) {
+  jet_rrect(cx - s * 0.5f, cy - s * 0.45f, cx - s * 0.38f, cy + s * 0.45f, 1, c, a);
+  jet_triangle(cx + s * 0.4f, cy - s * 0.45f, cx + s * 0.4f, cy + s * 0.45f, cx - s * 0.26f, cy, c, a);
+}
+static void icon_next(float cx, float cy, float s, uint32_t c, float a) {
+  jet_rrect(cx + s * 0.38f, cy - s * 0.45f, cx + s * 0.5f, cy + s * 0.45f, 1, c, a);
+  jet_triangle(cx - s * 0.4f, cy - s * 0.45f, cx - s * 0.4f, cy + s * 0.45f, cx + s * 0.26f, cy, c, a);
+}
+static void icon_volume(float cx, float cy, uint32_t c, float a) {
+  jet_rrect(cx - 9, cy - 4, cx - 3, cy + 4, 1.2f, c, a);
+  jet_triangle(cx - 3, cy - 7, cx - 3, cy + 7, cx + 6, cy + 3, c, a);
+  jet_triangle(cx - 3, cy - 7, cx + 6, cy - 3, cx + 6, cy + 3, c, a);
+  jet_arc(cx + 2, cy, 9, 1.1f, -0.9f, 0.9f, c, a);
+  jet_arc(cx + 2, cy, 13, 1.1f, -0.75f, 0.75f, c, a);
+}
+static void icon_heart(float cx, float cy, float s, uint32_t c, float a) {
+  jet_circle(cx - s * 0.32f, cy - s * 0.2f, s * 0.42f, c, a);
+  jet_circle(cx + s * 0.32f, cy - s * 0.2f, s * 0.42f, c, a);
+  jet_triangle(cx - s * 0.72f, cy - s * 0.05f, cx + s * 0.72f, cy - s * 0.05f, cx, cy + s * 0.72f, c, a);
+}
+
+static void fmt_time(char *o, int n, float sec) {
+  int t = (int)sec;
+  if (t < 0) t = 0;
+  snprintf(o, n, "%d:%02d", t / 60, t % 60);
+}
+
+static void draw_player_button(float dy, float a) {
+  const float cx = 120, cy = 126 + dy, R = 40;
+  if (music_play) {
+    // «волна» из 10 лепестков, медленно вращается (36° за 3 с)
+    jet_circle(cx, cy, R, PL_PRIMARY, a);
+    for (int i = 0; i < 10; i++) {
+      const float t = pl_wave + i * 0.6283185f;
+      jet_circle(cx + cosf(t) * R, cy + sinf(t) * R, 5.5f, PL_PRIMARY, a);
+    }
+  } else {
+    jet_circle(cx, cy, R, PL_PRIMARY, a);
   }
-  jet_circle(120, 232 + dy, 0, C_PURPLE, 0);
-  jet_text(jet_font_12, music_play ? "нажмите, чтобы поставить паузу" : "нажмите, чтобы играть", 120, 224 + dy,
-           C_TEXT3, a, 1);
+  if (music_play) icon_pause(cx, cy, 19, PL_INK, a);
+  else icon_play(cx, cy, 21, PL_INK, a);
+
+  // кольцо прогресса: дорожка — быстрым кольцом, дуга — короткими отрезками
+  jet_ring(cx, cy, 48, 3, 0, 0, PL_TRACK, a);
+  const float frac = jet_clamp01(PL_TRACKS[pl_track].len > 0 ? pl_pos / PL_TRACKS[pl_track].len : 0);
+  if (frac > 0.0005f) {
+    const float a1 = frac * 6.2831853f;
+    int n = (int)(a1 * 48 / 2.0f);
+    if (n < 2) n = 2;
+    if (n > 160) n = 160;
+    float px = cx + sinf(0.0f) * 48, py = cy - cosf(0.0f) * 48;
+    for (int i = 1; i <= n; i++) {
+      const float an = a1 * i / n;
+      const float x = cx + sinf(an) * 48, y = cy - cosf(an) * 48;
+      jet_line(px, py, x, y, 3.0f, 0xF0EFFF, a);
+      px = x, py = y;
+    }
+  }
+}
+
+static void draw_detail_music(float a, float dy) {
+  const PlTrack &tr = PL_TRACKS[pl_track];
+  const float cx = 120;
+  const float box_x0 = 58, box_x1 = 220, title_y = 34;
+
+  // название: слева от кнопки «назад», длинное — бегущей строкой
+  const int tw = jet_text_width(jet_font_24, tr.title);
+  const float tsc = tw > (int)(box_x1 - box_x0) ? (box_x1 - box_x0) / tw : 1.0f;
+  const float top = title_y + dy - jet_text_mid(jet_font_24, tr.title) * tsc;
+  jet_text(jet_font_24, tr.title, box_x0, top, C_TEXT, a, 0, 0, tsc);
+  // исполнитель — сжимаем под ширину, тоже слева
+  const int aw = jet_text_width(jet_font_16, tr.artist);
+  const float asc = aw > 160 ? 160.0f / aw : 1.0f;
+  const float atop = 56 + dy - jet_text_mid(jet_font_16, tr.artist) * asc;
+  jet_text(jet_font_16, tr.artist, box_x0, atop, C_TEXT2, a, 0, 0, asc);
+
+  draw_player_button(dy, a);
+
+  if (!pl_vol_open) {
+    char el[8], tot[8];
+    fmt_time(el, sizeof(el), pl_pos);
+    fmt_time(tot, sizeof(tot), tr.len);
+    jet_text(jet_font_12, el, 84, 170 + dy, C_TEXT3, a, 1, 0);
+    jet_text(jet_font_12, tot, 156, 170 + dy, C_TEXT3, a, 1, 0);
+  }
+
+  // ряд маленьких кнопок
+  const float ry = 210 + dy;
+  jet_circle(34, ry, 17, PL_SMALL, a);
+  icon_volume(34, ry, C_TEXT2, a);
+  jet_circle(76, ry, 17, PL_SMALL, a);
+  icon_prev(76, ry, 17, C_TEXT, a);
+  jet_circle(164, ry, 17, PL_SMALL, a);
+  icon_next(164, ry, 17, C_TEXT, a);
+  jet_circle(206, ry, 17, PL_SMALL, a);
+  icon_heart(206, ry, 18, pl_like[pl_track] ? PL_LIKE : C_TEXT2, a);
+
+  // громкость
+  if (pl_vol_open) {
+    jet_rrect(28, 150 + dy, 212, 192 + dy, 14, 0x1E1A26, a);
+    char v[20];
+    snprintf(v, sizeof(v), "Громкость %d%%", pl_vol);
+    jet_text(jet_font_12, v, 120, 160 + dy, C_TEXT2, a, 1, 0x1E1A26);
+    jet_rrect(48, 176 + dy, 192, 180 + dy, 2, 0x3A3446, a);
+    const float kx = 48 + (pl_vol / 100.0f) * 144;
+    jet_rrect(48, 176 + dy, kx, 180 + dy, 2, PL_PRIMARY, a);
+    jet_circle(kx, 178 + dy, 5.5f, PL_PRIMARY, a);
+  }
 }
 
 static void draw_detail(float a, float dy) {
@@ -466,7 +599,7 @@ static void draw_detail(float a, float dy) {
   jet_circle(34, 40 + dy, 18, 0x1C1C1F, a);
   jet_line(40, 32 + dy, 33, 40 + dy, 2, C_TEXT, a);
   jet_line(33, 40 + dy, 40, 48 + dy, 2, C_TEXT, a);
-  if (detail_app >= 0) {
+  if (detail_app >= 0 && detail_app != 4) {  // у плеера своя шапка без подписи «Музыка»
     const char *name = APPS[detail_app].name;
     const int bw = jet_text_width(jet_font_24, name);
     const float sc = bw > 155 ? 155.0f / bw : 1.0f;
@@ -526,6 +659,15 @@ static int list_hit(float y) {
   return i;
 }
 
+static void pl_goto(int i) {
+  pl_track = (i % PL_N + PL_N) % PL_N;
+  pl_pos = 0;
+  pl_last_sec = -1;
+  pl_marq = 0;
+  pl_marq_wait = 1.5f;
+  pl_marq_track = -1;
+}
+
 static void open_app(int i) {
   if (i == 0) {
     go(SC_FACE);
@@ -533,7 +675,11 @@ static void open_app(int i) {
   }
   detail_app = i;
   if (i == 3) timer_run = false;
-  if (i == 4) music_play = true;
+  if (i == 4) {
+    music_play = true;
+    pl_marq_track = -1;
+    pl_last_sec = -1;
+  }
   go(SC_DETAIL);
 }
 
@@ -637,9 +783,36 @@ static void detail_update(float dt) {
       jet_damage(24, 96, 216, 150);
     }
   }
-  if (detail_app == 4 && music_play) {
-    music_t += dt;
-    jet_damage(24, 150, 216, 216);
+  if (detail_app == 4) {
+    const PlTrack &tr = PL_TRACKS[pl_track];
+    if (music_play) {
+      pl_pos += dt;
+      if (pl_pos >= tr.len) {
+        pl_goto(pl_track + 1);
+        music_play = true;
+        jet_damage_all();
+      } else {
+        pl_wave += dt * 0.2094f;  // 36° за 3 с
+        // кнопка с волной и кольцо — самая заметная часть, но всего ~108x108
+        jet_damage(66, 72, 174, 180);
+        const int sec = (int)pl_pos;
+        if (sec != pl_last_sec) {
+          pl_last_sec = sec;
+          jet_damage(60, 160, 200, 182);
+        }
+      }
+    }
+    // громкость: тянем ползунок, пока открыт
+    if (pl_vol_open && jet_finger.down && jet_finger.y > 150 && jet_finger.y < 194 &&
+        jet_finger.x > 28 && jet_finger.x < 212) {
+      float v = (jet_finger.x - 48) / 144.0f;
+      v = jet_clamp01(v);
+      const uint8_t nv = (uint8_t)(v * 100.0f + 0.5f);
+      if (nv != pl_vol) {
+        pl_vol = nv;
+        jet_damage(24, 146, 216, 196);
+      }
+    }
   }
 
   if (jet_finger.tap) {
@@ -653,8 +826,33 @@ static void detail_update(float dt) {
       jet_damage(80, 180, 160, 239);
     }
     if (detail_app == 4) {
-      music_play = !music_play;
-      jet_damage(20, 150, 220, 239);
+      const float dx = x - 120, dyy = y - 126;
+      auto near = [&](float px, float py, float r) {
+        const float ex = x - px, ey = y - py;
+        return ex * ex + ey * ey < r * r;
+      };
+      if (pl_vol_open && y > 150 && y < 194) {
+        // ползунок громкости: касание в полосе
+        if (x > 28 && x < 212) {
+          pl_vol = (uint8_t)(jet_clamp01((x - 48) / 144.0f) * 100.0f + 0.5f);
+          jet_damage(24, 146, 216, 196);
+        }
+      } else if (dx * dx + dyy * dyy < 50 * 50) {
+        music_play = !music_play;
+        jet_damage(64, 70, 176, 182);
+      } else if (near(76, 210, 24)) {
+        pl_goto(pl_track - 1);
+        jet_damage_all();
+      } else if (near(164, 210, 24)) {
+        pl_goto(pl_track + 1);
+        jet_damage_all();
+      } else if (near(34, 210, 24)) {
+        pl_vol_open = !pl_vol_open;
+        jet_damage(20, 146, 220, 196);
+      } else if (near(206, 210, 24)) {
+        pl_like[pl_track] = !pl_like[pl_track];
+        jet_damage(184, 188, 228, 232);
+      }
     }
   }
   if (jet_finger.released && jet_finger.dragging && jet_finger.edge == JET_EDGE_LEFT &&
@@ -809,13 +1007,21 @@ static void serial_cmd() {
         break;
       case 'S': {
         jet_hold = true;
-        Serial.setTxTimeoutMs(1000);  // снимку нужен полный буфер, не теряем байты
+        Serial.setTxTimeoutMs(5000);  // снимку нужен полный буфер, не теряем байты
         delay(60);
         Serial.printf("SHOT %d %d\n", JET_W, JET_H);
         Serial.flush();
-        const uint16_t *row = jet_fb();
-        for (int y = 0; y < JET_H; y++) {
-          Serial.write((const uint8_t *)(row + y * JET_W), JET_W * 2);
+        const uint8_t *px = (const uint8_t *)jet_fb();
+        size_t left = (size_t)JET_W * JET_H * 2;
+        while (left) {
+          const size_t n = Serial.write(px, left > 4096 ? 4096 : left);
+          Serial.flush();
+          if (!n) {
+            delay(1);
+            continue;
+          }
+          px += n;
+          left -= n;
         }
         Serial.flush();
         Serial.println("SHOT END");

@@ -294,6 +294,37 @@ void jet_line(float x0, float y0, float x1, float y1, float w, uint32_t rgb, flo
   }
 }
 
+void jet_triangle(float x0, float y0, float x1, float y1, float x2, float y2, uint32_t rgb, float alpha) {
+  const Paint P = paint(rgb, alpha);
+  if (!P.A) return;
+  const float minx = fminf(x0, fminf(x1, x2)), maxx = fmaxf(x0, fmaxf(x1, x2));
+  const float miny = fminf(y0, fminf(y1, y2)), maxy = fmaxf(y0, fmaxf(y1, y2));
+  int ya = (int)floorf(miny), yb = (int)ceilf(maxy);
+  if (ya < gcy0) ya = gcy0;
+  if (yb > gcy1) yb = gcy1;
+  const float d = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
+  if (fabsf(d) < 1e-6f) return;
+  for (int y = ya; y <= yb; y++) {
+    int cx0, cx1;
+    if (!clip_row(y, cx0, cx1)) continue;
+    int xa = (int)floorf(minx), xb = (int)ceilf(maxx);
+    if (xa < cx0) xa = cx0;
+    if (xb > cx1) xb = cx1;
+    uint16_t *row = jfb + y * JET_W;
+    for (int x = xa; x <= xb; x++) {
+      int cov = 0;  // 2x2 подпикселя — края треугольника сглажены
+      for (int sy = 0; sy < 2; sy++)
+        for (int sx = 0; sx < 2; sx++) {
+          const float px = x + (sx + 0.5f) * 0.5f, py = y + (sy + 0.5f) * 0.5f;
+          const float a = ((y1 - y2) * (px - x2) + (x2 - x1) * (py - y2)) / d;
+          const float b = ((y2 - y0) * (px - x2) + (x0 - x2) * (py - y2)) / d;
+          if (a >= 0 && b >= 0 && a + b <= 1) cov++;
+        }
+      if (cov) blend_px(row + x, P, (P.A * cov) >> 2);
+    }
+  }
+}
+
 // Быстрое полное кольцо: построчно, только края со сглаживанием
 static void ring_full(float cx, float cy, float r, float hw, uint32_t rgb, float alpha) {
   const Paint P = paint(rgb, alpha);

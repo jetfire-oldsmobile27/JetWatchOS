@@ -48,6 +48,7 @@ void jet_rect(int x0, int y0, int x1, int y1, uint32_t rgb);
 void jet_rrect(float x0, float y0, float x1, float y1, float r, uint32_t rgb, float alpha = 1);
 void jet_circle(float cx, float cy, float r, uint32_t rgb, float alpha = 1);
 void jet_line(float x0, float y0, float x1, float y1, float w, uint32_t rgb, float alpha = 1);
+void jet_triangle(float x0, float y0, float x1, float y1, float x2, float y2, uint32_t rgb, float alpha = 1);
 // Ring: radius r (middle of the stroke), width w; frac 0..1 from 12 o'clock clockwise.
 void jet_ring(float cx, float cy, float r, float w, float frac, uint32_t rgb, uint32_t track = 0, float alpha = 1);
 // Arc between angles a0..a1 (radians, 0 = 12 o'clock, clockwise), thickness 2*hw.
