@@ -13,6 +13,7 @@
 #include "ble_service.h"
 #include "steps_service.h"
 #include "haptics_service.h"
+#include "alarm_service.h"
 #include <Preferences.h>
 #include <ctype.h>
 
@@ -58,6 +59,7 @@ static const AppDef APPS[] = {
     {"Музыка", "Сейчас играет", C_PURPLE, 4},
     {"Телефон", "Связь с телефоном", C_BLUE, 5},
     {"Уведомления", "Нет новых", C_GREEN, 6},
+    {"Будильник", "07:00 · выкл", C_ACCENT, 7},
 };
 static const int APP_N = sizeof(APPS) / sizeof(APPS[0]);
 
@@ -541,11 +543,18 @@ static void draw_icon(int id, float cx, float cy, uint32_t c, float a) {
       jet_line(cx, cy + 9, cx + 7, cy + 3, 1.8f, c, a);
       jet_line(cx + 7, cy + 3, cx - 7, cy - 5, 1.8f, c, a);
       break;
-    default:  // уведомления: колокольчик
+    case 6:  // уведомления: колокольчик
       jet_circle(cx, cy - 3, 7, c, a);
       jet_rrect(cx - 7, cy - 3, cx + 7, cy + 6, 3, c, a);
       jet_circle(cx, cy - 11, 1.6f, c, a);
       jet_circle(cx, cy + 9, 2.6f, c, a);
+      break;
+    default:  // будильник
+      jet_ring(cx, cy + 1, 8, 2, 1.0f, c, 0, a);
+      jet_line(cx, cy + 1, cx, cy - 4, 1.6f, c, a);
+      jet_line(cx, cy + 1, cx + 4, cy + 3, 1.6f, c, a);
+      jet_circle(cx - 7, cy - 8, 2.4f, c, a);
+      jet_circle(cx + 7, cy - 8, 2.4f, c, a);
       break;
   }
 }
@@ -585,7 +594,9 @@ static void draw_app_row(int i, float y, float a, bool pressed) {
   char sub[40];
   if (i == 1) snprintf(sub, sizeof(sub), "%lu из 10 000", (unsigned long)steps_today());
   else if (i == 6) snprintf(sub, sizeof(sub), notif_unread ? "%d новых" : "Нет новых", notif_unread);
-  jet_text(jet_font_12, (i == 1 || i == 6) ? sub : d.sub, 68, y + 42, C_TEXT2, a, 0, bg);
+  else if (i == 7) snprintf(sub, sizeof(sub), "%02u:%02u · %s", alarm_minutes() / 60, alarm_minutes() % 60,
+                             alarm_enabled() ? "вкл" : "выкл");
+  jet_text(jet_font_12, (i == 1 || i >= 6) ? sub : d.sub, 68, y + 42, C_TEXT2, a, 0, bg);
   // шеврон внутри плитки, а не на самой кромке
   jet_line(220, y + 26, 226, y + 32, 1.8f, C_TEXT3, a);
   jet_line(226, y + 32, 220, y + 38, 1.8f, C_TEXT3, a);
@@ -929,6 +940,53 @@ static void draw_banner() {
   if (notif_unread) jet_circle(222, y + 12, 3, C_ACCENT, 1);
 }
 
+static bool dial_drag;
+
+static void draw_detail_alarm(float a, float dy) {
+  const float cx = 120, cy = 132 + dy, R = 72;
+  jet_ring(cx, cy, R, 4, 0, 0, C_TRACK, a);
+  for (int i = 0; i < 24; i++) {
+    const float an = i * 0.2617994f;
+    const float r0 = R - 7, r1 = R - (i % 6 == 0 ? 15 : 11);
+    jet_line(cx + sinf(an) * r0, cy - cosf(an) * r0, cx + sinf(an) * r1, cy - cosf(an) * r1,
+             i % 6 == 0 ? 2.4f : 1.5f, i % 6 == 0 ? 0x4A4A52 : 0x33333A, a);
+  }
+  const uint16_t m = alarm_minutes();
+  const float ang = m / 1440.0f * 6.2831853f;
+  const float kx = cx + sinf(ang) * R, ky = cy - cosf(ang) * R;
+  jet_circle(kx, ky, 10, C_ACCENT, 0.22f * a);
+  jet_circle(kx, ky, 7, C_ACCENT, a);
+  jet_circle(kx, ky, 3, 0xFFFFFF, a);
+
+  char t[8];
+  snprintf(t, sizeof(t), "%02u:%02u", m / 60, m % 60);
+  text_mid(jet_font_40, t, cx, cy - 4, C_TEXT, a);
+  jet_text(jet_font_12, alarm_enabled() ? "включён" : "выключен", cx, cy + 22,
+           alarm_enabled() ? C_GREEN : C_TEXT3, a, 1, 0);
+
+  const bool on = alarm_enabled();
+  jet_rrect(34, 206 + dy, 206, 236 + dy, 15, on ? 0x17351F : 0x222227, a);
+  jet_text(jet_font_16, on ? "Выключить" : "Включить", 120, 215 + dy, on ? 0x7FD49B : C_TEXT, a, 1, -1);
+}
+
+static uint32_t alarm_pulse_at;
+static bool alarm_ui_on;
+
+static void draw_alarm_ring() {
+  jet_clip_clear();
+  jet_dim(1);
+  jet_clear(0, 0, JET_W - 1, JET_H - 1, 0);
+  const uint16_t m = alarm_minutes();
+  char t[8];
+  snprintf(t, sizeof(t), "%02u:%02u", m / 60, m % 60);
+  text_mid(jet_font_60, t, 120, 96, C_TEXT, 1);
+  jet_text(jet_font_16, "Пора вставать", 120, 146, C_ACCENT, 1, 1, 0);
+  jet_circle(120, 178, 14, C_ACCENT, 0.22f);
+  jet_circle(120, 178, 6, C_ACCENT, 1);
+  jet_rrect(36, 202, 204, 236, 17, C_ACCENT, 1);
+  jet_text(jet_font_16, "Выключить", 120, 211, 0x2A1204, 1, 1, -1);
+}
+
 static void draw_detail(float a, float dy) {
   if (a <= 0.002f) return;
   // кнопка назад
@@ -956,6 +1014,7 @@ static void draw_detail(float a, float dy) {
     case 4: draw_detail_music(a, dy); break;
     case 5: draw_detail_phone(a, dy); break;
     case 6: draw_detail_notifications(a, dy); break;
+    case 7: draw_detail_alarm(a, dy); break;
     default: break;
   }
 }
@@ -982,6 +1041,10 @@ static float trans_dy(int from, int to, float p) {
 }
 
 static void draw() {
+  if (alarm_ringing()) {
+    draw_alarm_ring();
+    return;
+  }
   if (!trans_active) {
     draw_screen(screen, 1, 0);
     draw_banner();
@@ -1234,6 +1297,32 @@ static void detail_update(float dt) {
       }
     }
   }
+  if (detail_app == 7) {
+    const float dx = jet_finger.x - 120, dyy = jet_finger.y - 132;
+    const float dist = sqrtf(dx * dx + dyy * dyy);
+    if (jet_finger.pressed && dist > 36 && dist < 90 && jet_finger.y < 204) dial_drag = true;
+    if (dial_drag && jet_finger.down && jet_finger.y < 205) {
+      float an = atan2f(dx, -dyy);
+      if (an < 0) an += 6.2831853f;
+      int m = (int)(an / 6.2831853f * 1440.0f / 5.0f + 0.5f) * 5 % 1440;
+      if (m != (int)alarm_minutes()) {
+        const int old = alarm_minutes();
+        alarm_set_minutes((uint16_t)m);
+        if (old / 60 != m / 60) haptics_bump();
+        else haptics_tick();
+        jet_damage(20, 58, 220, 212);
+      }
+    }
+    if (dial_drag && jet_finger.released) {
+      dial_drag = false;
+      alarm_flush();
+    }
+    if (jet_finger.tap && jet_finger.y > 204) {
+      alarm_set_enabled(!alarm_enabled());
+      haptics_click();
+      jet_damage(20, 202, 220, 240);
+    }
+  }
   if (detail_app == 5) {
     const int st = ble_ui_state();
     if (st != bt_last_state) {
@@ -1432,6 +1521,37 @@ static void update(float dt) {
     last_activity = jet_ms();
     jet_damage_all();
   }
+  if (alarm_ringing()) {
+    if (!jet_display_is_on()) {
+      jet_display_on(true);
+      JET_LOG("display: wake on alarm\n");
+    }
+    last_activity = jet_ms();
+    if (!alarm_ui_on) {
+      alarm_ui_on = true;
+      alarm_pulse_at = 0;
+      jet_damage_all();
+    }
+    static uint32_t alarm_redraw;
+    if (jet_ms() - alarm_redraw > 1000) {
+      alarm_redraw = jet_ms();
+      jet_damage_all();  // экран будильника всегда целый, даже если пришли из перехода
+    }
+    if (jet_ms() - alarm_pulse_at > 1200) {
+      alarm_pulse_at = jet_ms();
+      haptics_notify();
+    }
+    if (jet_finger.tap && jet_finger.y > 196) {
+      alarm_dismiss();
+      alarm_ui_on = false;
+      jet_damage_all();
+    }
+    return;
+  }
+  if (alarm_ui_on) {
+    alarm_ui_on = false;
+    jet_damage_all();
+  }
   const bool disp_on = jet_display_is_on();
   const bool boot = jet_boot_pressed();
   if (boot) last_activity = jet_ms();
@@ -1576,6 +1696,7 @@ void setup() {
   }
   time_init();
   steps_begin();
+  alarm_begin();
   haptics_begin();
   haptics_enabled(vibro_on);
   clock_update();
@@ -1630,6 +1751,17 @@ static void serial_cmd() {
       case 'l': go(SC_LIST); break;
       case 's': open_app(1); break;
       case 'c': open_app(5); break;
+      case 'a':
+        open_app(7);
+        break;
+      case 'A':
+        alarm_force_ring();
+        jet_damage_all();
+        break;
+      case 'X':
+        alarm_dismiss();
+        jet_damage_all();
+        break;
       case 'n':
         notif_unread = 0;
         banner_on = false;
@@ -1724,6 +1856,7 @@ void loop() {
     jet_damage(0, 64, JET_W - 1, JET_H - 1);
   }
   steps_tick();
+  alarm_tick();
   ble_service_tick();
   ble_service_poll();
   jet_loop();

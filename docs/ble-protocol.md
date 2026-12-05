@@ -28,6 +28,8 @@ BLE включается автоматически при загрузке и �
 | `{"id":5,"cmd":"notify","app":"…","title":"…","body":"…"}` | `{"id":5,"ok":true}` | принимается, UI-уведомление ещё не сделано |
 | `{"id":6,"cmd":"steps","days":7}` | `{"days":[{"ymd":"2026-12-06","steps":1234}],"id":6,"ok":true}` | работает (BMA423 + NVS) |
 | `{"id":7,"cmd":"steps_set","steps":5000}` | `{"id":7,"ok":true}` | работает: телефон передаёт итог за день |
+| `{"cmd":"alarm_get"}` | `{"alarms":[5],"ok":true}` | работает (один будильник) |
+| `{"cmd":"alarm_set","idx":0,"h":7,"m":30,"en":true}` | `{"ok":true}` | работает |
 | `wifi`, `alarm_*`, `training_*`, `survival` | `{"ok":false,"err":"unsupported"}` | в fast-сборке нет |
 
 ## Часы → телефон

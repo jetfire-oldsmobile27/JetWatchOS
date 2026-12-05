@@ -9,6 +9,7 @@
 
 #include "gfx/jet.h"
 #include "steps_service.h"
+#include "alarm_service.h"
 #include <time.h>
 
 #define BLE_NAME "TWatchS3"
@@ -279,6 +280,29 @@ static void handle_line(const char *s) {
   } else if (!strcmp(cmd, "notify")) {
     if (s_notify_sink)
       s_notify_sink(d["app"] | "App", d["title"] | "", d["body"] | "", d["ico"] | "app");
+    JsonDocument r;
+    reply(r, id, true);
+  } else if (!strcmp(cmd, "alarm_get")) {
+    JsonDocument r;
+    JsonArray arr = r["alarms"].to<JsonArray>();
+    const uint16_t m = alarm_minutes();
+    for (int i = 0; i < 5; i++) {
+      JsonObject o = arr.add<JsonObject>();
+      o["idx"] = i;
+      o["en"] = (i == 0) ? alarm_enabled() : false;
+      o["h"] = (i == 0) ? m / 60 : 0;
+      o["m"] = (i == 0) ? m % 60 : 0;
+      o["days"] = (i == 0) ? 0x7F : 0;
+    }
+    reply(r, id, true);
+  } else if (!strcmp(cmd, "alarm_set")) {
+    const int idx = d["idx"] | 0;
+    if (idx == 0) {
+      const int h = d["h"] | 7;
+      const int m = d["m"] | 0;
+      if (h >= 0 && h < 24 && m >= 0 && m < 60) alarm_set_minutes((uint16_t)(h * 60 + m));
+      alarm_set_enabled(d["en"] | true);
+    }
     JsonDocument r;
     reply(r, id, true);
   } else if (!strcmp(cmd, "steps_set")) {
