@@ -55,12 +55,11 @@ static const AppDef APPS[] = {
     {"Циферблат", "Вернуться на главный", 0x8E8E93, 0},
     {"Шаги", "8 432 из 10 000", C_ACCENT, 1},
     {"Настройки", "Яркость и звук", C_BLUE, 2},
-    {"Секундомер", "Точность до сотых", C_GREEN, 3},
+    {"Таймер", "Секундомер и таймер", C_GREEN, 3},
     {"Музыка", "Сейчас играет", C_PURPLE, 4},
     {"Телефон", "Связь с телефоном", C_BLUE, 5},
     {"Уведомления", "Нет новых", C_GREEN, 6},
     {"Будильник", "07:00 · выкл", C_ACCENT, 7},
-    {"Помодоро", "Фокус 25 мин", 0xF04A2A, 8},
 };
 static const int APP_N = sizeof(APPS) / sizeof(APPS[0]);
 
@@ -380,53 +379,6 @@ static void open_notifications() {
   }
 }
 
-// ---------------- Pomodoro ----------------
-enum { PM_FOCUS, PM_SHORT, PM_LONG };
-static int pm_mode = PM_FOCUS;
-static bool pm_run;
-static float pm_left = 25 * 60.0f;
-static int pm_sec_seen = -1;
-static int pm_done;
-static bool pm_auto;
-static uint8_t pm_alert_n;
-static uint32_t pm_alert_at;
-static const uint16_t PM_MIN[3] = {25, 5, 15};
-static const uint32_t PM_COL[3] = {0xF04A2A, 0x3D8BF2, 0x9466FF};
-static const char *const PM_NAME[3] = {"Фокус", "Перерыв", "Длинный перерыв"};
-
-static void pm_set_mode(int m) {
-  pm_mode = m;
-  pm_left = PM_MIN[m] * 60.0f;
-  pm_sec_seen = -1;
-}
-
-static void pm_tick(float dt) {
-  if (pm_run) {
-    pm_left -= dt;
-    if (pm_left <= 0) {
-      pm_left = 0;
-      pm_alert_n = 3;
-      pm_alert_at = 0;
-      if (pm_mode == PM_FOCUS) {
-        pm_done++;
-        pm_set_mode((pm_done % 4 == 0) ? PM_LONG : PM_SHORT);
-      } else {
-        pm_set_mode(PM_FOCUS);
-      }
-      pm_run = pm_auto;
-      if (jet_display_is_on()) jet_damage_all();
-    } else if ((int)pm_left != pm_sec_seen) {
-      pm_sec_seen = (int)pm_left;
-      if (jet_display_is_on()) jet_damage(0, 48, JET_W - 1, 210);
-    }
-  }
-  if (pm_alert_n && (uint32_t)jet_ms() >= pm_alert_at) {
-    pm_alert_at = jet_ms() + 250;
-    pm_alert_n--;
-    haptics_notify();
-  }
-}
-
 // ---------------- состояние ----------------
 static float list_scroll;
 static float last_list_scroll;
@@ -438,6 +390,42 @@ static bool back_gesture;
 static float bright = 255;
 static bool timer_run;
 static float stopwatch;
+
+// ---------------- таймер (режим приложения «Таймер») ----------------
+static int tm_mode;  // 0 — секундомер, 1 — обратный отсчёт
+static float tmr_left = 300.0f;
+static float tmr_dur = 300.0f;  // длительность, сек (1..180 мин)
+static bool tmr_run;
+static uint8_t tmr_alert_n;
+static uint32_t tmr_alert_at;
+static uint32_t tmr_flash_until;
+static bool tmr_dial_drag, tmr_inertia;
+static float tmr_prev_angle, tmr_accum, tmr_vel;
+
+static void tmr_tick(float dt) {
+  if (tmr_run) {
+    tmr_left -= dt;
+    if (tmr_left <= 0) {
+      tmr_left = 0;
+      tmr_run = false;
+      tmr_alert_n = 3;
+      tmr_alert_at = 0;
+      tmr_flash_until = jet_ms() + 540;
+      if (jet_display_is_on()) jet_damage_all();
+    } else if (jet_display_is_on() && detail_app == 3 && tm_mode == 1) {
+      static int seen = -1;
+      if ((int)tmr_left != seen) {
+        seen = (int)tmr_left;
+        jet_damage(0, 86, JET_W - 1, 200);
+      }
+    }
+  }
+  if (tmr_alert_n && (uint32_t)jet_ms() >= tmr_alert_at) {
+    tmr_alert_at = jet_ms() + 250;
+    tmr_alert_n--;
+    haptics_notify();
+  }
+}
 static bool music_play = true;
 static float music_t;
 
@@ -647,10 +635,11 @@ static void draw_app_row(int i, float y, float a, bool pressed) {
            C_TEXT, a, 0, bg, sc);
   char sub[40];
   if (i == 1) snprintf(sub, sizeof(sub), "%lu из 10 000", (unsigned long)steps_today());
+  else if (i == 3) snprintf(sub, sizeof(sub), "%s · %s", tm_mode ? "Таймер" : "Секундомер",
+                             tm_mode ? (tmr_run ? "идёт" : "пауза") : (timer_run ? "идёт" : "пауза"));
   else if (i == 6) snprintf(sub, sizeof(sub), notif_unread ? "%d новых" : "Нет новых", notif_unread);
   else if (i == 7) snprintf(sub, sizeof(sub), "%02u:%02u · %s", alarm_minutes() / 60, alarm_minutes() % 60,
                              alarm_enabled() ? "вкл" : "выкл");
-  else if (i == 8) snprintf(sub, sizeof(sub), "%s · %d:%02d", PM_NAME[pm_mode], (int)pm_left / 60, (int)pm_left % 60);
   jet_text(jet_font_12, (i == 1 || i >= 6) ? sub : d.sub, 68, y + 42, C_TEXT2, a, 0, bg);
   // шеврон внутри плитки, а не на самой кромке
   jet_line(220, y + 26, 226, y + 32, 1.8f, C_TEXT3, a);
@@ -716,21 +705,63 @@ static void draw_detail_settings(float a, float dy) {
   draw_switch(180, 194 + dy, vibro_on, a);
 }
 
+static void draw_tab(float x0, float x1, bool on, const char *label, float a, float dy) {
+  jet_rrect(x0, 54 + dy, x1, 82 + dy, 14, on ? 0x2E2A36 : 0x17171A, a);
+  jet_text(jet_font_12, label, (x0 + x1) * 0.5f, 62 + dy, on ? C_TEXT : C_TEXT2, a, 1, 0);
+}
+
 static void draw_detail_timer(float a, float dy) {
-  const int cs = (int)(stopwatch * 100) % 100;
-  const int sec = ((int)stopwatch) % 60;
-  const int min = ((int)stopwatch) / 60;
-  char b[24];
-  snprintf(b, sizeof(b), "%02d:%02d.%02d", min, sec, cs);
-  text_mid(jet_font_40, b, 120, 128 + dy, C_TEXT, a);
-  jet_text(jet_font_12, timer_run ? "ИДЁТ" : "ПАУЗА", 120, 182 + dy, timer_run ? C_GREEN : C_TEXT3, a, 1);
-  jet_circle(120, 214 + dy, 22, timer_run ? 0x3A1F14 : 0x1E2A1E, a);
-  if (timer_run) {
-    jet_rrect(114, 206 + dy, 119, 222 + dy, 2, C_ACCENT, a);
-    jet_rrect(123, 206 + dy, 128, 222 + dy, 2, C_ACCENT, a);
-  } else {
-    jet_circle(124, 214 + dy, 9, C_GREEN, a);
+  draw_tab(14, 114, tm_mode == 0, "Секундомер", a, dy);
+  draw_tab(126, 226, tm_mode == 1, "Таймер", a, dy);
+
+  if (tm_mode == 0) {
+    const int cs = (int)(stopwatch * 100) % 100;
+    const int sec = ((int)stopwatch) % 60;
+    const int min = ((int)stopwatch) / 60;
+    char b[24];
+    snprintf(b, sizeof(b), "%02d:%02d.%02d", min, sec, cs);
+    text_mid(jet_font_40, b, 120, 126 + dy, C_TEXT, a);
+    jet_text(jet_font_12, timer_run ? "ИДЁТ" : "ПАУЗА", 120, 166 + dy, timer_run ? C_GREEN : C_TEXT3, a, 1);
+    jet_circle(120, 210 + dy, 20, timer_run ? 0x3A1F14 : 0x1E2A1E, a);
+    if (timer_run) {
+      jet_rrect(115, 202 + dy, 119, 218 + dy, 2, C_ACCENT, a);
+      jet_rrect(123, 202 + dy, 127, 218 + dy, 2, C_ACCENT, a);
+    } else {
+      jet_circle(124, 210 + dy, 8, C_GREEN, a);
+    }
+    // сброс
+    jet_circle(196, 210 + dy, 16, 0x222227, a);
+    jet_ring(196, 210 + dy, 7, 1.8f, 0.78f, C_TEXT2, 0, a);
+    jet_triangle(200, 199 + dy, 193, 202 + dy, 197, 207 + dy, C_TEXT2, a);
+    return;
   }
+
+  const float cx = 120, cy = 140 + dy, R = 56;
+  const float total = fmaxf(1.0f, tmr_dur);
+  const float frac = jet_clamp01(tmr_left / total);
+  const bool flash = tmr_flash_until > (uint32_t)jet_ms() && ((tmr_flash_until - (uint32_t)jet_ms()) / 90) % 2 == 0;
+  jet_ring(cx, cy, R, 4, 0, 0, 0x232428, a);
+  jet_ring(cx, cy, R, 4, frac, C_GREEN, 0, a);
+
+  const float shown = tmr_left;
+  char t[8];
+  snprintf(t, sizeof(t), "%02d:%02d", (int)shown / 60, (int)shown % 60);
+  char sub[24];
+  snprintf(sub, sizeof(sub), "из %d мин", (int)(tmr_dur / 60));
+  text_mid(jet_font_40, t, cx, cy - 4, flash ? 0xFF453A : C_TEXT, a);
+  jet_text(jet_font_12, sub, cx, cy + 24, C_TEXT2, a, 1, 0);
+
+  // ручка установки длительности (когда не идёт)
+  const float ang = (tmr_run ? frac : jet_clamp01(tmr_dur / (180 * 60.0f))) * 6.2831853f;
+  const float kx = cx + sinf(ang) * R, ky = cy - cosf(ang) * R;
+  jet_circle(kx, ky, 6, C_GREEN, a);
+
+  jet_circle(30, cy, 14, 0x222227, a);
+  jet_ring(30, cy, 6, 1.6f, 0.78f, C_TEXT2, 0, a);
+  jet_triangle(33, cy - 9, 27, cy - 6, 30, cy - 2, C_TEXT2, a);
+
+  jet_rrect(54, 204, 186, 236, 16, C_GREEN, a);
+  jet_text(jet_font_16, tmr_run ? "Пауза" : "Старт", 120, 213, 0x06210F, a, 1, -1);
 }
 
 // ---------------- музыка: плеер ----------------
@@ -813,7 +844,7 @@ static void draw_detail_music(float a, float dy) {
   const char *artist = pl_remote ? pl_rartist : PL_TRACKS[pl_track].artist;
   if (!title[0]) title = "Музыка";
   const float cx = 120;
-  const float box_x0 = 58, box_x1 = 220, title_y = 34;
+  const float box_x0 = 58, box_x1 = 220, title_y = 28;
   const int track_key = pl_remote ? -2 : pl_track;
 
   // название: слева от кнопки «назад», длинное — бегущей строкой
@@ -831,7 +862,7 @@ static void draw_detail_music(float a, float dy) {
   // исполнитель — сжимаем под ширину, тоже слева
   const int aw = jet_text_width(jet_font_16, artist);
   const float asc = aw > 160 ? 160.0f / aw : 1.0f;
-  const float atop = 56 + dy - jet_text_mid(jet_font_16, artist) * asc;
+  const float atop = 50 + dy - jet_text_mid(jet_font_16, artist) * asc;
   jet_text(jet_font_16, artist, box_x0, atop, C_TEXT2, a, 0, 0, asc);
 
   draw_player_button(dy, a);
@@ -996,8 +1027,10 @@ static void draw_banner() {
 }
 
 static bool dial_drag;
+static bool dial_inertia;
 static float dial_prev_angle;
 static float dial_accum;
+static float dial_vel;
 
 static void draw_detail_alarm(float a, float dy) {
   const float cx = 120, cy = 132 + dy, R = 72;
@@ -1078,56 +1111,25 @@ static void draw_alarm_ring() {
   jet_text(jet_font_16, "Выключить", 120, 157, 0x2A1204, in, 1, -1);
 }
 
-static void draw_detail_pomodoro(float a, float dy) {
-  const float cx = 120, cy = 132 + dy, R = 74;
-  const uint32_t col = PM_COL[pm_mode];
-  const float total = PM_MIN[pm_mode] * 60.0f;
-  const float frac = jet_clamp01(pm_left / total);
-  jet_ring(cx, cy, R, 5, 0, 0, 0x232428, a);
-  jet_ring(cx, cy, R, 5, frac, col, 0, a);
-
-  char t[8];
-  snprintf(t, sizeof(t), "%d:%02d", (int)pm_left / 60, (int)pm_left % 60);
-  text_mid(jet_font_40, t, cx, cy - 4, C_TEXT, a);
-  jet_text(jet_font_12, PM_NAME[pm_mode], cx, cy + 30, col, a, 1, 0);
-
-  int done = pm_done % 4;
-  if (done == 0 && pm_mode == PM_LONG) done = 4;
-  for (int i = 0; i < 4; i++) {
-    jet_circle(cx - 18 + i * 12, 188 + dy, 3, i < done ? col : 0x34343A, a);
-  }
-
-  // сброс
-  jet_circle(30, cy, 15, 0x222227, a);
-  jet_ring(30, cy, 7, 1.8f, 0.78f, C_TEXT2, 0, a);
-  jet_triangle(34, cy - 11, 27, cy - 8, 31, cy - 3, C_TEXT2, a);
-  // пропуск
-  jet_circle(210, cy, 15, 0x222227, a);
-  jet_triangle(206, cy - 6, 206, cy + 6, 214, cy, C_TEXT, a);
-  jet_rrect(214, cy - 6, 216, cy + 6, 1, C_TEXT, a);
-
-  jet_rrect(54, 206, 186, 236, 15, col, a);
-  jet_text(jet_font_16, pm_run ? "Пауза" : "Старт", 120, 215, 0x210F0A, a, 1, -1);
-}
 
 static void draw_detail(float a, float dy) {
   if (a <= 0.002f) return;
-  // кнопка назад
-  jet_circle(34, 40 + dy, 18, 0x1C1C1F, a);
-  jet_line(40, 32 + dy, 33, 40 + dy, 2, C_TEXT, a);
-  jet_line(33, 40 + dy, 40, 48 + dy, 2, C_TEXT, a);
+  // кнопка назад: выше и стрелка по центру кружка
+  jet_circle(34, 30 + dy, 17, 0x1C1C1F, a);
+  jet_line(38, 23 + dy, 30, 30 + dy, 2, C_TEXT, a);
+  jet_line(30, 30 + dy, 38, 37 + dy, 2, C_TEXT, a);
   if (detail_app >= 0 && detail_app != 4) {  // у плеера своя шапка без подписи «Музыка»
     const char *name = APPS[detail_app].name;
     const int bw = jet_text_width(jet_font_24, name);
     const float maxw = detail_app == 6 ? 132.0f : 155.0f;
     const float sc = bw > maxw ? maxw / bw : 1.0f;
     const float tx = detail_app == 6 ? 126.0f : 136.0f;
-    jet_text(jet_font_24, name, tx, 28 + dy + (jet_font_24.line - jet_font_24.line * sc) * 0.5f,
+    jet_text(jet_font_24, name, tx, 18 + dy + (jet_font_24.line - jet_font_24.line * sc) * 0.5f,
              C_TEXT, a, 1, 0, sc);
     if (detail_app == 6) {  // очистить всё
-      jet_circle(218, 40 + dy, 11, 0x2A1414, a);
-      jet_line(214, 36 + dy, 222, 44 + dy, 1.6f, 0xFF8A80, a);
-      jet_line(222, 36 + dy, 214, 44 + dy, 1.6f, 0xFF8A80, a);
+      jet_circle(218, 30 + dy, 11, 0x2A1414, a);
+      jet_line(214, 26 + dy, 222, 34 + dy, 1.6f, 0xFF8A80, a);
+      jet_line(222, 26 + dy, 214, 34 + dy, 1.6f, 0xFF8A80, a);
     }
   }
   switch (detail_app) {
@@ -1138,7 +1140,6 @@ static void draw_detail(float a, float dy) {
     case 5: draw_detail_phone(a, dy); break;
     case 6: draw_detail_notifications(a, dy); break;
     case 7: draw_detail_alarm(a, dy); break;
-    case 8: draw_detail_pomodoro(a, dy); break;
     default: break;
   }
 }
@@ -1213,10 +1214,6 @@ static void open_app(int i) {
     music_play = true;
     pl_marq_track = -1;
     pl_last_sec = -1;
-  }
-  if (i == 8) {
-    if (pm_left <= 0) pm_set_mode(PM_FOCUS);
-    jet_damage_all();
   }
   if (i == 6) {
     notif_unread = 0;
@@ -1366,9 +1363,106 @@ static void detail_update(float dt) {
     }
   }
   if (detail_app == 3) {
-    if (timer_run) {
-      stopwatch += dt;
-      jet_damage(24, 96, 216, 150);
+    if (jet_finger.tap && jet_finger.y < 86) {
+      const int m = jet_finger.x < 120 ? 0 : 1;
+      if (m != tm_mode) {
+        tm_mode = m;
+        tmr_dial_drag = tmr_inertia = false;
+        haptics_click();
+        jet_damage_all();
+      }
+    }
+    if (tm_mode == 0) {
+      if (timer_run) {
+        stopwatch += dt;
+        jet_damage(24, 96, 216, 150);
+      }
+      if (jet_finger.tap) {
+        const float x = jet_finger.x, y = jet_finger.y;
+        const float dx = x - 120, dyy = y - 210;
+        if (dx * dx + dyy * dyy < 26 * 26) {
+          timer_run = !timer_run;
+          haptics_click();
+          jet_damage(90, 180, 150, 240);
+        } else if ((x - 196) * (x - 196) + (y - 210) * (y - 210) < 24 * 24) {
+          stopwatch = 0;
+          timer_run = false;
+          haptics_bump();
+          jet_damage(24, 90, 216, 240);
+        }
+      }
+    } else {
+      const float cx = 120, cy = 140, R = 56;
+      const float ang = jet_clamp01(tmr_dur / (180 * 60.0f)) * 6.2831853f;
+      const float kx = cx + sinf(ang) * R, ky = cy - cosf(ang) * R;
+      const float pdx = jet_finger.x - kx, pdy = jet_finger.y - ky;
+
+      if (!tmr_run && jet_finger.pressed && pdx * pdx + pdy * pdy < 26 * 26) {
+        tmr_dial_drag = true;
+        tmr_inertia = false;
+        tmr_prev_angle = atan2f(jet_finger.x - cx, cy - jet_finger.y);
+        tmr_accum = tmr_dur / 60.0f;
+        tmr_vel = 0;
+      }
+
+      if (tmr_dial_drag && jet_finger.down && !tmr_run) {
+        const float an = atan2f(jet_finger.x - cx, cy - jet_finger.y);
+        float d = an - tmr_prev_angle;
+        while (d > 3.14159265f) d -= 6.2831853f;
+        while (d < -3.14159265f) d += 6.2831853f;
+        tmr_prev_angle = an;
+        const float arc = d * R;
+        const float gain = 1.0f + 2.5f * jet_clamp01(fabsf(arc) / 9.0f);
+        const float dm = arc * 0.25f * gain;
+        tmr_vel = dm / fmaxf(dt, 0.001f);
+        tmr_accum += dm;
+        if (tmr_accum < 1.0f) tmr_accum = 1.0f;
+        if (tmr_accum > 180.0f) tmr_accum = 180.0f;
+        const int mins = (int)(tmr_accum + 0.5f);
+        if (mins != (int)(tmr_dur / 60.0f + 0.5f)) {
+          const int old = (int)(tmr_dur / 60.0f + 0.5f);
+          tmr_dur = mins * 60.0f;
+          tmr_left = tmr_dur;
+          if (mins / 10 != old / 10) haptics_bump();
+          else haptics_tick();
+          jet_damage(20, 84, 220, 200);
+        }
+      }
+      if (tmr_dial_drag && jet_finger.released) {
+        tmr_dial_drag = false;
+        tmr_inertia = fabsf(tmr_vel) > 0.5f;
+      }
+      if (tmr_inertia && !tmr_dial_drag && !tmr_run) {
+        tmr_accum += tmr_vel * dt;
+        tmr_vel *= expf(-dt * 4.0f);
+        if (tmr_accum < 1.0f) tmr_accum = 1.0f, tmr_vel = 0;
+        if (tmr_accum > 180.0f) tmr_accum = 180.0f, tmr_vel = 0;
+        const int mins = (int)(tmr_accum + 0.5f);
+        if (mins != (int)(tmr_dur / 60.0f + 0.5f)) {
+          tmr_dur = mins * 60.0f;
+          tmr_left = tmr_dur;
+          haptics_tick();
+          jet_damage(20, 84, 220, 200);
+        }
+        if (fabsf(tmr_vel) < 0.3f) tmr_inertia = false;
+      }
+
+      if (jet_finger.tap) {
+        const float x = jet_finger.x, y = jet_finger.y;
+        if (y > 200) {
+          if (!tmr_run && tmr_left <= 0.1f) tmr_left = tmr_dur;
+          tmr_flash_until = 0;
+          tmr_run = !tmr_run;
+          haptics_click();
+          jet_damage_all();
+        } else if ((x - 30) * (x - 30) + (y - 140) * (y - 140) < 22 * 22) {
+          tmr_run = false;
+          tmr_left = tmr_dur;
+          tmr_flash_until = 0;
+          haptics_bump();
+          jet_damage_all();
+        }
+      }
     }
   }
   if (detail_app == 6) {
@@ -1425,49 +1519,33 @@ static void detail_update(float dt) {
       }
     }
   }
-  if (detail_app == 8) {
-    const float dx = jet_finger.x - 120, dyy = jet_finger.y - 132;
-    if (jet_finger.tap) {
-      const float x = jet_finger.x, y = jet_finger.y;
-      const float rdx = x - 30, rdy = y - 132, sdx = x - 210, sdy = y - 132;
-      if (y > 200) {
-        if (!pm_run && pm_left <= 0) pm_set_mode(pm_mode);
-        pm_run = !pm_run;
-        haptics_click();
-        jet_damage_all();
-      } else if (rdx * rdx + rdy * rdy < 24 * 24) {
-        pm_set_mode(pm_mode);
-        pm_run = false;
-        pm_alert_n = 0;
-        haptics_bump();
-        jet_damage_all();
-      } else if (sdx * sdx + sdy * sdy < 24 * 24) {
-        pm_set_mode(pm_mode == PM_FOCUS ? PM_SHORT : PM_FOCUS);
-        pm_run = false;
-        pm_alert_n = 0;
-        haptics_click();
-        jet_damage_all();
-      }
-    }
-  }
+
   if (detail_app == 7) {
-    const float dx = jet_finger.x - 120, dyy = jet_finger.y - 132;
-    const float dist = sqrtf(dx * dx + dyy * dyy);
-    if (jet_finger.pressed && dist > 36 && dist < 90 && jet_finger.y < 204) {
+    const float cx = 120, cy = 132, R = 72;
+    const float km = alarm_minutes() / 1440.0f * 6.2831853f;
+    const float kx = cx + sinf(km) * R, ky = cy - cosf(km) * R;
+    const float pdx = jet_finger.x - kx, pdy = jet_finger.y - ky;
+
+    if (jet_finger.pressed && pdx * pdx + pdy * pdy < 28 * 28) {
       dial_drag = true;
-      dial_prev_angle = atan2f(dx, -dyy);
+      dial_inertia = false;
+      dial_prev_angle = atan2f(jet_finger.x - cx, cy - jet_finger.y);
       dial_accum = alarm_minutes();
+      dial_vel = 0;
     }
-    if (dial_drag && jet_finger.down && jet_finger.y < 205) {
-      const float an = atan2f(dx, -dyy);
+
+    if (dial_drag && jet_finger.down) {
+      const float an = atan2f(jet_finger.x - cx, cy - jet_finger.y);
       float d = an - dial_prev_angle;
       while (d > 3.14159265f) d -= 6.2831853f;
       while (d < -3.14159265f) d += 6.2831853f;
       dial_prev_angle = an;
-      // «нарастание»: медленно — 1 минута на ~4,5 px дуги, быстро — до 4× больше
-      const float arc = d * 72.0f;
+      const float arc = d * R;
+      // медленно — 1 минута на ~4,5 px дуги; быстро — до 4x
       const float gain = 1.0f + 3.0f * jet_clamp01(fabsf(arc) / 9.0f);
-      dial_accum += arc * 0.22f * gain;
+      const float dm = arc * 0.22f * gain;
+      dial_vel = dm / fmaxf(dt, 0.001f);
+      dial_accum += dm;
       while (dial_accum < 0) dial_accum += 1440.0f;
       while (dial_accum >= 1440.0f) dial_accum -= 1440.0f;
       const int m = ((int)(dial_accum + 0.5f)) % 1440;
@@ -1479,10 +1557,32 @@ static void detail_update(float dt) {
         jet_damage(20, 58, 220, 212);
       }
     }
+
     if (dial_drag && jet_finger.released) {
       dial_drag = false;
-      alarm_flush();
+      dial_inertia = fabsf(dial_vel) > 5.0f;
+      if (!dial_inertia) alarm_flush();
     }
+
+    if (dial_inertia && !dial_drag) {
+      dial_accum += dial_vel * dt;
+      dial_vel *= expf(-dt * 3.5f);
+      while (dial_accum < 0) dial_accum += 1440.0f;
+      while (dial_accum >= 1440.0f) dial_accum -= 1440.0f;
+      const int m = ((int)(dial_accum + 0.5f)) % 1440;
+      if (m != (int)alarm_minutes()) {
+        const int old = alarm_minutes();
+        alarm_set_minutes((uint16_t)m);
+        if (old / 60 != m / 60) haptics_bump();
+        else haptics_tick();
+        jet_damage(20, 58, 220, 212);
+      }
+      if (fabsf(dial_vel) < 3.0f) {
+        dial_inertia = false;
+        alarm_flush();
+      }
+    }
+
     if (jet_finger.tap && jet_finger.y > 204) {
       alarm_set_enabled(!alarm_enabled());
       haptics_click();
@@ -1737,7 +1837,7 @@ static void update(float dt) {
     alarm_ui_on = false;
     jet_damage_all();
   }
-  pm_tick(dt);
+  tmr_tick(dt);
   const bool disp_on = jet_display_is_on();
   const bool boot = jet_boot_pressed();
   if (boot) last_activity = jet_ms();
@@ -1940,9 +2040,6 @@ static void serial_cmd() {
       case 'a':
         open_app(7);
         break;
-      case 'o':
-        open_app(8);
-        break;
       case 'A':
         alarm_force_ring();
         jet_damage_all();
@@ -1961,6 +2058,10 @@ static void serial_cmd() {
         else go(SC_DETAIL);
         break;
       case 't': open_app(3); break;
+      case 'T':
+        tm_mode = tm_mode ? 0 : 1;
+        jet_damage_all();
+        break;
       case 'm': open_app(4); break;
       case 'd': open_app(2); break;
       case '+':
