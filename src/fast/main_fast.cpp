@@ -332,6 +332,7 @@ static void save_ui() {
 }
 
 static void ui_set_timeout(int s) {
+  last_activity = jet_ms();
   if (s < 0) s = 0;
   if (s > 3600) s = 3600;
   disp_timeout_s = (uint16_t)s;
@@ -1343,9 +1344,16 @@ static void serial_cmd() {
         jet_brightness(bright);
         jet_damage_all();
         break;
-      case 'p':
-        jet_display_on(!jet_display_is_on());
+      case 'p': {
+        const bool on = !jet_display_is_on();
+        jet_display_on(on);
+        if (on) {
+          last_activity = jet_ms();
+          swallow_touch = true;
+          jet_damage_all();
+        }
         break;
+      }
       case 'R':
         steps_clear_all();
         break;
