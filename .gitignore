@@ -3,3 +3,5 @@
 .cache
 build
 compile_commands.json
+# reference firmware, not part of this repo
+HaloWatch/

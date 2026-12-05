@@ -1,0 +1,747 @@
+// main_fast.cpp — новый интерфейс JetWatch (ветка hw-refactor).
+//
+// Ни LVGL, ни LilyGoLib: всё рисуется движком из src/gfx.  Периферия (Wi-Fi,
+// BLE, звук, GPS, LoRa) в этой сборке не поднимается вообще — только экран,
+// тач, кнопка BOOT и питание.  Это стенд для плавности UI.
+//
+// Экран 1 — циферблат: часы с прокруткой цифр, секундная дуга, дата, заряд.
+// Экран 2 — лаунчер: карточки приложений, инерционная прокрутка, пружины.
+// Экран 3 — приложение: шаги, настройки (яркость), секундомер, музыка.
+// Переходы — слайд + затухание, кадры 60 Гц, в покое кадры не рисуются.
+#include "gfx/jet.h"
+#include "gfx/jet_fonts.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#include <time.h>
+
+#pragma GCC optimize("O3", "fast-math")
+
+// ---------------- цвета ----------------
+enum : uint32_t {
+  C_BG = 0x000000,
+  C_TEXT = 0xFFFFFF,
+  C_TEXT2 = 0x9E9E9E,
+  C_TEXT3 = 0x6A6A6A,
+  C_ACCENT = 0xFF7A1A,
+  C_BLUE = 0x3A9EFF,
+  C_GREEN = 0x34C759,
+  C_PURPLE = 0xBF5AF2,
+  C_CARD = 0x17171A,
+  C_CARD_PRESS = 0x26262B,
+  C_TRACK = 0x232326,
+};
+
+// ---------------- экраны ----------------
+enum { SC_FACE, SC_LIST, SC_DETAIL, SC_COUNT };
+static int screen = SC_FACE;
+static int detail_app = -1;
+
+struct AppDef {
+  const char *name;
+  const char *sub;
+  uint32_t color;
+  uint8_t icon;
+};
+static const AppDef APPS[] = {
+    {"Циферблат", "Вернуться на главный", 0x8E8E93, 0},
+    {"Шаги", "8 432 из 10 000", C_ACCENT, 1},
+    {"Настройки", "Яркость и звук", C_BLUE, 2},
+    {"Секундомер", "Точность до сотых", C_GREEN, 3},
+    {"Музыка", "Сейчас играет", C_PURPLE, 4},
+};
+static const int APP_N = sizeof(APPS) / sizeof(APPS[0]);
+
+// ---------------- переходы ----------------
+static bool trans_active;
+static int trans_from, trans_to;
+static float trans_t;
+#define TRANS_DUR 0.26f
+
+static void go(int to) {
+  if (trans_active || to == screen) return;
+  JET_LOG("go %d -> %d (app %d)\n", screen, to, detail_app);
+  trans_active = true;
+  trans_from = screen;
+  trans_to = to;
+  trans_t = 0;
+  jet_damage_all();
+}
+
+// ---------------- время ----------------
+static struct tm now_tm;
+static float sec_frac;
+static int last_sec = -1;
+static char date_str[32];
+static char clock_str[8] = "00:00";
+static char clock_old[8] = "00:00";
+static char fresh_clock[8] = "00:00";
+static bool date_dirty;
+
+static void clock_update() {
+  struct timeval tv;
+  gettimeofday(&tv, nullptr);
+  const time_t t = tv.tv_sec;
+  localtime_r(&t, &now_tm);
+  sec_frac = now_tm.tm_sec + tv.tv_usec * 1e-6f;
+  snprintf(fresh_clock, sizeof(fresh_clock), "%02d:%02d", now_tm.tm_hour, now_tm.tm_min);
+  static const char *wd[] = {"ВС", "ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ"};
+  static const char *mo[] = {"янв", "фев", "мар", "апр", "мая", "июн",
+                             "июл", "авг", "сен", "окт", "ноя", "дек"};
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%s, %d %s", wd[now_tm.tm_wday], now_tm.tm_mday, mo[now_tm.tm_mon]);
+  if (strcmp(buf, date_str)) {
+    memcpy(date_str, buf, sizeof(date_str));
+    date_dirty = true;
+  }
+}
+
+// ---------------- цифры часов с прокруткой ----------------
+static float digit_w, colon_w;
+static float roll_t = 1;
+static bool roll_anim;
+
+static void roll_init() {
+  for (char c = '0'; c <= '9'; c++) {
+    const JetMask *m = jet_glyph(jet_font_60, c);
+    if (m && m->adv > digit_w) digit_w = m->adv;
+  }
+  const JetMask *col = jet_glyph(jet_font_60, ':');
+  colon_w = col ? col->adv : 16;
+}
+
+static void roll_set(const char *s) {
+  if (!strncmp(s, clock_str, 5)) return;
+  JET_LOG("clock %s -> %s\n", clock_str, s);
+  bool diff = false;
+  for (int i = 0; i < 5; i++)
+    if (clock_str[i] != s[i]) diff = true;
+  if (!diff) return;
+  memcpy(clock_old, clock_str, 5);
+  memcpy(clock_str, s, 5);
+  roll_t = 0;
+  roll_anim = true;
+}
+
+static float time_top() {
+  return 120.0f - jet_text_mid(jet_font_60, "0");
+}
+
+static float cell_x(int i) {
+  static const float total = 0;  // не используется
+  const float start = 120.0f - (4 * digit_w + colon_w) * 0.5f;
+  (void)total;
+  if (i < 2) return start + i * digit_w;
+  if (i == 2) return start + 2 * digit_w;
+  return start + 2 * digit_w + colon_w + (i - 3) * digit_w;
+}
+
+static float cell_w(int i) {
+  return i == 2 ? colon_w : digit_w;
+}
+
+static void time_box_damage() {
+  jet_damage(12, (int)time_top() - 10, 228, (int)time_top() + 72);
+}
+
+static void draw_clock(float a, float dy) {
+  const float top = time_top() + dy;
+  char txt[2] = {0, 0};
+  const float e = roll_anim ? jet_ease_out(roll_t) : 1;
+  for (int i = 0; i < 5; i++) {
+    const float x = cell_x(i), w = cell_w(i);
+    const char cur = clock_str[i], old = clock_old[i];
+    if (a <= 0) break;
+    jet_clip((int)x - 2, (int)top - 2, (int)(x + w) + 2, (int)(top + 70));
+    if (!roll_anim || cur == old) {
+      txt[0] = cur;
+      jet_text(jet_font_60, txt, x + w * 0.5f, top, C_TEXT, a, 1, 0);
+    } else {
+      txt[0] = old;
+      jet_text(jet_font_60, txt, x + w * 0.5f, top - e * 52.0f, C_TEXT, a * (1 - e), 1);
+      txt[0] = cur;
+      jet_text(jet_font_60, txt, x + w * 0.5f, top + (1 - e) * 52.0f, C_TEXT, a * e, 1);
+    }
+  }
+  jet_clip_clear();
+}
+
+// ---------------- секундная дуга ----------------
+static float cap_x = -100, cap_y = -100;
+
+static bool cap_ok;
+static bool force_full;
+
+static void seconds_damage() {
+  const float ang = sec_frac * (6.2831853f / 60.0f);
+  const float nx = 120 + 112 * sinf(ang), ny = 120 - 112 * cosf(ang);
+  if (!cap_ok) {
+    cap_ok = true;
+  } else {
+    jet_damage((int)fminf(nx, cap_x) - 8, (int)fminf(ny, cap_y) - 8,
+               (int)fmaxf(nx, cap_x) + 8, (int)fmaxf(ny, cap_y) + 8);
+  }
+  cap_x = nx, cap_y = ny;
+}
+
+// ---------------- состояние ----------------
+static float list_scroll;
+static float last_list_scroll;
+static bool list_dragging;
+static float list_last_y;
+static JetSpring scroll_s;
+static bool scroll_ready;
+static bool back_gesture;
+static float bright = 255;
+static bool timer_run;
+static float stopwatch;
+static bool music_play = true;
+static float music_t;
+static uint8_t battery_pct = 100;
+static uint32_t battery_at;
+
+static float list_max() {
+  const float content = APP_N * 74.0f - 10.0f;
+  const float view = 180.0f;
+  return content > view ? content - view : 0;
+}
+
+// ============================================================================
+//  Рисование
+// ============================================================================
+static void text_mid(const JetFont &f, const char *s, float cx, float cy, uint32_t c, float a, int32_t bg = 0) {
+  jet_text(f, s, cx, cy - jet_text_mid(f, s), c, a, 1, bg);
+}
+
+static uint32_t mix(uint32_t a, uint32_t b, float t) {
+  const int r = (int)(((a >> 16 & 255) * (1 - t) + (b >> 16 & 255) * t) + 0.5f);
+  const int g = (int)(((a >> 8 & 255) * (1 - t) + (b >> 8 & 255) * t) + 0.5f);
+  const int bl = (int)(((a & 255) * (1 - t) + (b & 255) * t) + 0.5f);
+  return (uint32_t)(r << 16 | g << 8 | bl);
+}
+
+static void draw_icon(int id, float cx, float cy, uint32_t c, float a) {
+  switch (id) {
+    case 0:  // часы
+      jet_ring(cx, cy, 9, 2, 1.0f, c, 0, a);
+      jet_line(cx, cy, cx, cy - 6, 1.6f, c, a);
+      jet_line(cx, cy, cx + 5, cy + 2, 1.6f, c, a);
+      break;
+    case 1:  // следы
+      jet_circle(cx - 3.5f, cy - 2, 4.2f, c, a);
+      jet_circle(cx + 3.5f, cy + 4, 4.2f, c, a);
+      jet_line(cx - 3.5f, cy + 4, cx - 3.5f, cy + 8, 2, c, a);
+      jet_line(cx + 3.5f, cy + 10, cx + 3.5f, cy + 14, 2, c, a);
+      break;
+    case 2:  // шестерёнка
+      jet_ring(cx, cy, 8, 2.4f, 1.0f, c, 0, a);
+      jet_circle(cx, cy, 2.6f, c, a);
+      for (int i = 0; i < 6; i++) {
+        const float t = i * 1.0471976f;
+        jet_circle(cx + sinf(t) * 9.5f, cy - cosf(t) * 9.5f, 1.6f, c, a);
+      }
+      break;
+    case 3:  // секундомер
+      jet_ring(cx, cy + 1, 9, 2, 1.0f, c, 0, a);
+      jet_line(cx, cy + 1, cx, cy - 5, 1.8f, c, a);
+      jet_line(cx, cy - 10, cx, cy - 12, 2, c, a);
+      break;
+    default:  // нота
+      jet_circle(cx - 4, cy + 6, 4.2f, c, a);
+      jet_line(cx, cy + 6, cx, cy - 9, 1.8f, c, a);
+      jet_line(cx, cy - 9, cx + 7, cy - 5, 1.8f, c, a);
+      break;
+  }
+}
+
+static void draw_face(float a, float dy) {
+  if (a <= 0.002f) return;
+  const float cx = 120, cy = 120 + dy;
+
+  // секундная дорожка и деления
+  jet_ring(cx, cy, 112, 3, 0, 0, C_TRACK, a);
+  for (int i = 0; i < 12; i++) {
+    const float t = i * 0.5235988f;
+    const float r0 = 100, r1 = i % 3 == 0 ? 94 : 97;
+    jet_line(cx + sinf(t) * r0, cy - cosf(t) * r0, cx + sinf(t) * r1, cy - cosf(t) * r1,
+             i % 3 == 0 ? 2.2f : 1.4f, 0x3C3C40, a);
+  }
+
+  // часы
+  draw_clock(a, dy);
+
+  // дата
+  jet_text(jet_font_16, date_str, 120, 172 + dy, C_TEXT2, a, 1, 0);
+
+  // заряд
+  char b[24];
+  snprintf(b, sizeof(b), "заряд %d%%", battery_pct);
+  jet_text(jet_font_12, b, 120, 198 + dy, C_TEXT3, a, 1, 0);
+
+  // секундная точка с мягким ореолом (дугу не гоним — меньше пикселей)
+  const float ang = sec_frac * (6.2831853f / 60.0f);
+  const float dx = cx + 112 * sinf(ang), dyy = cy - 112 * cosf(ang);
+  jet_circle(dx, dyy, 7, C_ACCENT, 0.22f * a);
+  jet_circle(dx, dyy, 3.6f, C_ACCENT, a);
+}
+
+static void draw_app_row(int i, float y, float a, bool pressed) {
+  const AppDef &d = APPS[i];
+  jet_rrect(8, y, 232, y + 64, 20, pressed ? C_CARD_PRESS : C_CARD, a);
+  const uint32_t bg = pressed ? C_CARD_PRESS : C_CARD;
+  jet_circle(46, y + 32, 20, mix(bg, d.color, 0.16f), a);
+  draw_icon(d.icon, 46, y + 32, d.color, a);
+  jet_text(jet_font_24, d.name, 78, y + 9, C_TEXT, a, 0, bg);
+  jet_text(jet_font_12, d.sub, 78, y + 42, C_TEXT2, a, 0, bg);
+  // шеврон
+  jet_line(214, y + 26, 220, y + 32, 1.8f, C_TEXT3, a);
+  jet_line(220, y + 32, 214, y + 38, 1.8f, C_TEXT3, a);
+}
+
+static void draw_list(float a, float dy) {
+  if (a <= 0.002f) return;
+  // заголовок
+  jet_text(jet_font_24, "Приложения", 16, 16 + dy, C_TEXT, a, 0, 0);
+
+  jet_clip(0, (int)(52 + dy), 239, 239);
+  for (int i = 0; i < APP_N; i++) {
+    const float y = 56 + i * 74 - list_scroll + dy;
+    if (y + 64 < 50 || y > 242) continue;
+    bool pressed = jet_finger.down && !list_dragging && jet_finger.y > y && jet_finger.y < y + 64 &&
+                   jet_finger.x > 8 && jet_finger.x < 232;
+    draw_app_row(i, y, a, pressed);
+  }
+  jet_clip_clear();
+}
+
+static void draw_detail_steps(float a, float dy) {
+  const float cx = 120, cy = 150 + dy;
+  jet_ring(cx, cy, 66, 7, 0, 0, C_TRACK, a);
+  jet_ring(cx, cy, 66, 7, 0.843f, C_ACCENT, 0, a);
+  text_mid(jet_font_40, "8432", cx, cy - 6, C_TEXT, a);
+  jet_text(jet_font_12, "из 10 000", cx, cy + 20, C_TEXT2, a, 1);
+  jet_text(jet_font_16, "Сегодня", 120, 66 + dy, C_TEXT2, a, 1);
+  jet_text(jet_font_12, "Цель почти закрыта", 120, 226 + dy, C_TEXT3, a, 1);
+}
+
+static void draw_switch(float x, float y, bool on, float a) {
+  jet_rrect(x, y, x + 42, y + 24, 12, on ? C_BLUE : 0x3A3A3E, a);
+  jet_circle(x + (on ? 30 : 12), y + 12, 9, 0xFFFFFF, a);
+}
+
+static void draw_detail_settings(float a, float dy) {
+  const float sy = 118 + dy;
+  jet_text(jet_font_16, "Яркость", 30, 86 + dy, C_TEXT, a, 0);
+  char b[16];
+  snprintf(b, sizeof(b), "%d%%", (int)(bright * 100 / 255));
+  jet_text(jet_font_16, b, 210, 86 + dy, C_TEXT2, a, 2);
+
+  jet_rrect(28, sy, 212, sy + 8, 4, C_TRACK, a);
+  const float kx = 28 + (bright / 255.0f) * 184;
+  jet_rrect(28, sy, kx, sy + 8, 4, C_BLUE, a);
+  jet_circle(kx, sy + 4, 10, 0xFFFFFF, a);
+
+  jet_text(jet_font_16, "Звук касаний", 30, 158 + dy, C_TEXT, a, 0);
+  draw_switch(180, 150 + dy, true, a);
+  jet_text(jet_font_16, "Вибрация", 30, 202 + dy, C_TEXT, a, 0);
+  draw_switch(180, 194 + dy, false, a);
+}
+
+static void draw_detail_timer(float a, float dy) {
+  const int cs = (int)(stopwatch * 100) % 100;
+  const int sec = ((int)stopwatch) % 60;
+  const int min = ((int)stopwatch) / 60;
+  char b[24];
+  snprintf(b, sizeof(b), "%02d:%02d.%02d", min, sec, cs);
+  text_mid(jet_font_40, b, 120, 128 + dy, C_TEXT, a);
+  jet_text(jet_font_12, timer_run ? "ИДЁТ" : "ПАУЗА", 120, 182 + dy, timer_run ? C_GREEN : C_TEXT3, a, 1);
+  jet_circle(120, 214 + dy, 22, timer_run ? 0x3A1F14 : 0x1E2A1E, a);
+  if (timer_run) {
+    jet_rrect(114, 206 + dy, 119, 222 + dy, 2, C_ACCENT, a);
+    jet_rrect(123, 206 + dy, 128, 222 + dy, 2, C_ACCENT, a);
+  } else {
+    jet_circle(124, 214 + dy, 9, C_GREEN, a);
+  }
+}
+
+static void draw_detail_music(float a, float dy) {
+  jet_text(jet_font_24, "Midnight City", 120, 84 + dy, C_TEXT, a, 1);
+  jet_text(jet_font_12, "M83 - Hurry Up, We're Dreaming", 120, 112 + dy, C_TEXT2, a, 1);
+  const int bars = 13;
+  for (int i = 0; i < bars; i++) {
+    const float h = 8 + (sinf(music_t * 3.1f + i * 0.7f) * 0.5f + 0.5f) * (music_play ? 42 : 6);
+    const float x = 32 + i * 14;
+    jet_rrect(x, 210 + dy - h, x + 7, 210 + dy, 3.5f, i == 6 ? C_PURPLE : 0x6A4A8A, a);
+  }
+  jet_circle(120, 232 + dy, 0, C_PURPLE, 0);
+  jet_text(jet_font_12, music_play ? "нажмите, чтобы поставить паузу" : "нажмите, чтобы играть", 120, 224 + dy,
+           C_TEXT3, a, 1);
+}
+
+static void draw_detail(float a, float dy) {
+  if (a <= 0.002f) return;
+  // кнопка назад
+  jet_circle(34, 40 + dy, 18, 0x1C1C1F, a);
+  jet_line(40, 32 + dy, 33, 40 + dy, 2, C_TEXT, a);
+  jet_line(33, 40 + dy, 40, 48 + dy, 2, C_TEXT, a);
+  if (detail_app >= 0) {
+    jet_text(jet_font_24, APPS[detail_app].name, 130, 28 + dy, C_TEXT, a, 1);
+  }
+  switch (detail_app) {
+    case 1: draw_detail_steps(a, dy); break;
+    case 2: draw_detail_settings(a, dy); break;
+    case 3: draw_detail_timer(a, dy); break;
+    case 4: draw_detail_music(a, dy); break;
+    default: break;
+  }
+}
+
+static void draw_screen(int sc, float a, float dy) {
+  jet_clip_clear();
+  switch (sc) {
+    case SC_FACE: draw_face(a, dy); break;
+    case SC_LIST: draw_list(a, dy); break;
+    case SC_DETAIL: draw_detail(a, dy); break;
+    default: break;
+  }
+  jet_clip_clear();
+}
+
+// Въезжает снизу: список из циферблата и экран приложения; сверху — циферблат и список
+static bool slide_from_bottom(int from, int to) {
+  return (to == SC_LIST && from == SC_FACE) || to == SC_DETAIL;
+}
+
+static float trans_dy(int from, int to, float p) {
+  const float d = (1.0f - p) * JET_H;
+  return slide_from_bottom(from, to) ? d : -d;
+}
+
+static void draw() {
+  if (!trans_active) {
+    draw_screen(screen, 1, 0);
+    return;
+  }
+  // Новый экран едет поверх старого; старый не перерисовывается. На шину уходит
+  // только та часть, которую новый экран уже закрыл, — переход дешевле полного кадра
+  const float p = jet_ease_in_out(trans_t / TRANS_DUR);
+  draw_screen(trans_to, 1, trans_dy(trans_from, trans_to, p));
+}
+
+// ============================================================================
+//  Ввод и состояние
+// ============================================================================
+static int list_hit(float y) {
+  const float yy = y - 56 + list_scroll;
+  if (yy < 0) return -1;
+  const int i = (int)(yy / 74);
+  if (i < 0 || i >= APP_N) return -1;
+  if (yy - i * 74 > 64) return -1;
+  return i;
+}
+
+static void open_app(int i) {
+  if (i == 0) {
+    go(SC_FACE);
+    return;
+  }
+  detail_app = i;
+  if (i == 3) timer_run = false;
+  if (i == 4) music_play = true;
+  go(SC_DETAIL);
+  jet_damage_all();
+}
+
+static void face_update() {
+  seconds_damage();
+  if (roll_anim) time_box_damage();
+  if (date_dirty) {
+    date_dirty = false;
+    jet_damage(0, 164, 239, 210);
+  }
+  if (last_sec >= 0 && now_tm.tm_sec < last_sec) {
+    JET_LOG("minute wrap at %02d:%02d\n", now_tm.tm_hour, now_tm.tm_min);
+    jet_damage_all();
+  }
+  last_sec = now_tm.tm_sec;
+
+  if (jet_finger.tap) {
+    go(SC_LIST);
+    return;
+  }
+  if (jet_finger.released && jet_finger.dragging && jet_finger.y < jet_finger.y0 - 50) go(SC_LIST);
+}
+
+static void list_update(float dt) {
+  const float maxs = list_max();
+  if (!scroll_ready) {
+    scroll_ready = true;
+    scroll_s.x = list_scroll = 0;
+    scroll_s.target = 0;
+  }
+
+  // жест «назад» — свайп вниз от верхнего края
+  if (jet_finger.drag_start && jet_finger.edge == JET_EDGE_TOP && !jet_finger.horiz && jet_finger.y > jet_finger.y0) {
+    back_gesture = true;
+    list_dragging = false;
+  }
+  if (back_gesture) {
+    if (jet_finger.released) {
+      back_gesture = false;
+      if (jet_finger.y > jet_finger.y0 + 55) go(SC_FACE);
+    }
+  } else if (jet_finger.dragging && !jet_finger.horiz && jet_finger.down) {
+    if (!list_dragging) {
+      list_dragging = true;
+      list_last_y = jet_finger.y;
+      scroll_s.x = list_scroll;
+      scroll_s.v = 0;
+    }
+    const float d = jet_finger.y - list_last_y;
+    list_last_y = jet_finger.y;
+    scroll_s.x -= d;
+    if (scroll_s.x < 0) scroll_s.x = -jet_rubber(-scroll_s.x);
+    else if (scroll_s.x > maxs) scroll_s.x = maxs + jet_rubber(scroll_s.x - maxs);
+    scroll_s.target = scroll_s.x;
+    list_scroll = scroll_s.x;
+  } else {
+    if (list_dragging && jet_finger.released) {
+      list_dragging = false;
+      float v = -jet_finger.vy;
+      if (fabsf(v) < 40) v = 0;
+      scroll_s.x = list_scroll;
+      scroll_s.v = v;
+      float target = list_scroll + v * 0.16f;
+      target = target < 0 ? 0 : target > maxs ? maxs : target;
+      scroll_s.target = target;
+    }
+    if (!list_dragging) {
+      jet_spring_run(scroll_s, jet_spring(0.36f, 0.92f), dt);
+      list_scroll = scroll_s.x;
+    }
+  }
+  if (fabsf(list_scroll - last_list_scroll) > 0.05f) {
+    jet_damage(0, 52, 239, 239);
+    last_list_scroll = list_scroll;
+  }
+
+  if (jet_finger.tap) {
+    const int i = list_hit(jet_finger.y);
+    if (i >= 0) open_app(i);
+  }
+}
+
+static void detail_update(float dt) {
+  if (detail_app == 2) {
+    if (jet_finger.down && (jet_finger.dragging || jet_finger.pressed)) {
+      if (jet_finger.y > 100 && jet_finger.y < 140 && jet_finger.x > 20 && jet_finger.x < 220) {
+        float v = (jet_finger.x - 28) / 184.0f;
+        v = jet_clamp01(v);
+        const uint8_t nv = (uint8_t)(20 + v * 235);
+        if ((int)nv != (int)bright) {
+          bright = nv;
+          jet_brightness(bright);
+          jet_damage(20, 100, 220, 140);
+        }
+      }
+    }
+  }
+  if (detail_app == 3) {
+    if (timer_run) {
+      stopwatch += dt;
+      jet_damage(24, 96, 216, 150);
+    }
+  }
+  if (detail_app == 4 && music_play) {
+    music_t += dt;
+    jet_damage(24, 150, 216, 216);
+  }
+
+  if (jet_finger.tap) {
+    const float x = jet_finger.x, y = jet_finger.y;
+    if (x < 64 && y < 72) {
+      go(SC_LIST);
+      return;
+    }
+    if (detail_app == 3 && fabsf(x - 120) < 34 && fabsf(y - 214) < 34) {
+      timer_run = !timer_run;
+      jet_damage(80, 180, 160, 239);
+    }
+    if (detail_app == 4) {
+      music_play = !music_play;
+      jet_damage(20, 150, 220, 239);
+    }
+  }
+  if (jet_finger.released && jet_finger.dragging && jet_finger.edge == JET_EDGE_LEFT &&
+      jet_finger.x > jet_finger.x0 + 55) {
+    go(SC_LIST);
+  }
+}
+
+static void update(float dt) {
+  clock_update();
+  if (force_full) jet_damage_all();
+  roll_set(fresh_clock);
+  if (roll_anim) {
+    roll_t += dt / 0.26f;
+    if (roll_t >= 1) roll_t = 1, roll_anim = false;
+  }
+
+  // батарея
+  if (jet_ms() - battery_at > 5000) {
+    battery_at = jet_ms();
+    const JetBattery b = jet_battery();
+    if (b.ok && b.percent >= 0 && (uint8_t)b.percent != battery_pct) {
+      battery_pct = (uint8_t)b.percent;
+      if (screen == SC_FACE) jet_damage(40, 188, 200, 214);
+    }
+  }
+
+  if (jet_boot_pressed() && screen != SC_FACE && !trans_active) go(SC_FACE);
+
+  if (trans_active) {
+    trans_t += dt;
+    const float p = jet_ease_in_out(trans_t >= TRANS_DUR ? 1.0f : trans_t / TRANS_DUR);
+    const float dy = trans_dy(trans_from, trans_to, p);
+    if (slide_from_bottom(trans_from, trans_to)) {
+      const int y0 = dy < 0 ? 0 : (int)dy;
+      jet_damage(0, y0, JET_W - 1, JET_H - 1);
+    } else {
+      const int y1 = (int)(dy + JET_H);
+      jet_damage(0, 0, JET_W - 1, y1 > JET_H - 1 ? JET_H - 1 : y1);
+    }
+    if (trans_t >= TRANS_DUR) {
+      screen = trans_to;
+      trans_active = false;
+      trans_t = TRANS_DUR;
+      if (screen == SC_FACE) cap_ok = false;
+      jet_damage_all();
+    }
+    return;
+  }
+
+  switch (screen) {
+    case SC_FACE: face_update(); break;
+    case SC_LIST: list_update(dt); break;
+    case SC_DETAIL: detail_update(dt); break;
+  }
+}
+
+// ============================================================================
+//  Запуск
+// ============================================================================
+static void time_init() {
+  setenv("TZ", "MSK-3", 1);
+  tzset();
+  int y, mo, d, h, mi, s;
+  if (jet_rtc_now(y, mo, d, h, mi, s)) {
+    struct tm t = {};
+    t.tm_year = y - 1900, t.tm_mon = mo - 1, t.tm_mday = d;
+    t.tm_hour = h, t.tm_min = mi, t.tm_sec = s;
+    const time_t tt = mktime(&t);
+    if (tt > 1600000000) {
+      struct timeval tv = {tt, 0};
+      settimeofday(&tv, nullptr);
+      JET_LOG("rtc: PCF8563 %04d-%02d-%02d %02d:%02d:%02d\n", y, mo, d, h, mi, s);
+      return;
+    }
+  }
+  // времени нет — ставим момент сборки
+  static const char *mons = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  char mon[4];
+  int day, year, hh, mm, ss;
+  if (sscanf(__DATE__, "%3s %d %d", mon, &day, &year) == 3 && sscanf(__TIME__, "%d:%d:%d", &hh, &mm, &ss) == 3) {
+    struct tm t = {};
+    t.tm_year = year - 1900;
+    t.tm_mon = (int)(strstr(mons, mon) - mons) / 3;
+    t.tm_mday = day, t.tm_hour = hh, t.tm_min = mm, t.tm_sec = ss;
+    const time_t tt = mktime(&t);
+    struct timeval tv = {tt, 0};
+    settimeofday(&tv, nullptr);
+  }
+  JET_LOG("rtc: PCF8563 not found, clock = build time\n");
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(150);
+  Serial.println("\nJetWatch fast UI (hw-refactor)");
+  roll_init();
+  scroll_s.x = 0, scroll_s.target = 0, scroll_s.v = 0;
+  if (!jet_begin(update, draw, JetConfig{255, true})) {
+    Serial.println("jet_begin failed");
+  }
+  time_init();
+  clock_update();
+  memcpy(clock_str, fresh_clock, 5);
+  memcpy(clock_old, fresh_clock, 5);
+  date_str[0] = 0;
+  clock_update();
+  jet_damage_all();
+  JET_LOG("ui: ready, free heap %u, psram %u\n", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
+}
+
+// Команды по USB-порту для проверки без рук.  Префикс '!' — чтобы служебный
+// текст после прошивки (скрипт синхронизации времени) не срабатывал как команда:
+//   !f — циферблат, !l — список, !s/!t/!m/!d — шаги/секундомер/музыка/настройки,
+//   !S — снимок кадра (SHOT 240 240, пиксели RGB565, SHOT END),
+//   !+ / !- — яркость, !p — погасить/включить экран, !x — полный кадр каждый тик
+static void serial_cmd() {
+  static bool armed;
+  while (Serial.available()) {
+    const int c = Serial.read();
+    if (!armed) {
+      armed = c == '!';
+      continue;
+    }
+    armed = false;
+    switch (c) {
+      case 'f': go(SC_FACE); break;
+      case 'l': go(SC_LIST); break;
+      case 's': open_app(1); break;
+      case 't': open_app(3); break;
+      case 'm': open_app(4); break;
+      case 'd': open_app(2); break;
+      case '+':
+        bright = bright > 230 ? 255 : bright + 25;
+        jet_brightness(bright);
+        jet_damage_all();
+        break;
+      case '-':
+        bright = bright < 50 ? 20 : bright - 25;
+        jet_brightness(bright);
+        jet_damage_all();
+        break;
+      case 'p':
+        jet_display_on(!jet_display_is_on());
+        break;
+      case 'x':
+        force_full = !force_full;
+        jet_damage_all();
+        JET_LOG("force_full %d\n", force_full);
+        break;
+      case 'S': {
+        jet_hold = true;
+        delay(60);
+        Serial.printf("SHOT %d %d\n", JET_W, JET_H);
+        Serial.flush();
+        const uint16_t *row = jet_fb();
+        for (int y = 0; y < JET_H; y++) {
+          Serial.write((const uint8_t *)(row + y * JET_W), JET_W * 2);
+        }
+        Serial.flush();
+        Serial.println("SHOT END");
+        jet_hold = false;
+        jet_damage_all();
+        break;
+      }
+    }
+  }
+}
+
+void loop() {
+  serial_cmd();
+  jet_loop();
+}
