@@ -67,7 +67,7 @@ static void go(int to) {
   trans_from = screen;
   trans_to = to;
   trans_t = 0;
-  jet_damage_all();
+  // повреждения поставит update по мере въезда нового экрана: старый не стираем
 }
 
 // ---------------- время ----------------
@@ -451,7 +451,6 @@ static void open_app(int i) {
   if (i == 3) timer_run = false;
   if (i == 4) music_play = true;
   go(SC_DETAIL);
-  jet_damage_all();
 }
 
 static void face_update() {
