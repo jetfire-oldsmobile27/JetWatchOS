@@ -511,32 +511,33 @@ static void fmt_time(char *o, int n, float sec) {
 }
 
 static void draw_player_button(float dy, float a) {
-  const float cx = 120, cy = 126 + dy, R = 40;
+  const float cx = 120, cy = 126 + dy;
+  const float R = 33;      // основной круг — меньше, чтобы точки не прилипали
+  const float ORBIT = 41;  // орбита точек: между кругом и кольцом
+  jet_circle(cx, cy, R, PL_PRIMARY, a);
   if (music_play) {
-    // «волна» из 10 лепестков, медленно вращается (36° за 3 с)
-    jet_circle(cx, cy, R, PL_PRIMARY, a);
+    // 10 отдельных точек на орбите, медленно вращаются (36° за 3 с)
     for (int i = 0; i < 10; i++) {
       const float t = pl_wave + i * 0.6283185f;
-      jet_circle(cx + cosf(t) * R, cy + sinf(t) * R, 5.5f, PL_PRIMARY, a);
+      jet_circle(cx + cosf(t) * ORBIT, cy + sinf(t) * ORBIT, 5.0f, PL_PRIMARY, a);
     }
-  } else {
-    jet_circle(cx, cy, R, PL_PRIMARY, a);
   }
-  if (music_play) icon_pause(cx, cy, 19, PL_INK, a);
-  else icon_play(cx, cy, 21, PL_INK, a);
+  if (music_play) icon_pause(cx, cy, 18, PL_INK, a);
+  else icon_play(cx, cy, 20, PL_INK, a);
 
   // кольцо прогресса: дорожка — быстрым кольцом, дуга — короткими отрезками
-  jet_ring(cx, cy, 48, 3, 0, 0, PL_TRACK, a);
+  const float RR = 50;
+  jet_ring(cx, cy, RR, 3, 0, 0, PL_TRACK, a);
   const float frac = jet_clamp01(PL_TRACKS[pl_track].len > 0 ? pl_pos / PL_TRACKS[pl_track].len : 0);
   if (frac > 0.0005f) {
     const float a1 = frac * 6.2831853f;
-    int n = (int)(a1 * 48 / 2.0f);
+    int n = (int)(a1 * RR / 2.0f);
     if (n < 2) n = 2;
     if (n > 160) n = 160;
-    float px = cx + sinf(0.0f) * 48, py = cy - cosf(0.0f) * 48;
+    float px = cx + sinf(0.0f) * RR, py = cy - cosf(0.0f) * RR;
     for (int i = 1; i <= n; i++) {
       const float an = a1 * i / n;
-      const float x = cx + sinf(an) * 48, y = cy - cosf(an) * 48;
+      const float x = cx + sinf(an) * RR, y = cy - cosf(an) * RR;
       jet_line(px, py, x, y, 3.0f, 0xF0EFFF, a);
       px = x, py = y;
     }
@@ -550,9 +551,16 @@ static void draw_detail_music(float a, float dy) {
 
   // название: слева от кнопки «назад», длинное — бегущей строкой
   const int tw = jet_text_width(jet_font_24, tr.title);
-  const float tsc = tw > (int)(box_x1 - box_x0) ? (box_x1 - box_x0) / tw : 1.0f;
-  const float top = title_y + dy - jet_text_mid(jet_font_24, tr.title) * tsc;
-  jet_text(jet_font_24, tr.title, box_x0, top, C_TEXT, a, 0, 0, tsc);
+  const float top = title_y + dy - jet_text_mid(jet_font_24, tr.title);
+  if (tw <= (int)(box_x1 - box_x0)) {
+    if (pl_marq_track != pl_track) pl_marq = 0;
+    jet_text(jet_font_24, tr.title, box_x0, top, C_TEXT, a, 0, 0);
+  } else {
+    if (pl_marq_track != pl_track) pl_marq = 0, pl_marq_wait = 1.5f, pl_marq_track = pl_track;
+    jet_clip((int)box_x0, (int)(18 + dy), (int)box_x1, (int)(52 + dy));
+    jet_text(jet_font_24, tr.title, box_x0 - pl_marq, top, C_TEXT, a, 0, 0);
+    jet_clip_clear();
+  }
   // исполнитель — сжимаем под ширину, тоже слева
   const int aw = jet_text_width(jet_font_16, tr.artist);
   const float asc = aw > 160 ? 160.0f / aw : 1.0f;
@@ -565,12 +573,12 @@ static void draw_detail_music(float a, float dy) {
     char el[8], tot[8];
     fmt_time(el, sizeof(el), pl_pos);
     fmt_time(tot, sizeof(tot), tr.len);
-    jet_text(jet_font_12, el, 84, 170 + dy, C_TEXT3, a, 1, 0);
-    jet_text(jet_font_12, tot, 156, 170 + dy, C_TEXT3, a, 1, 0);
+    jet_text(jet_font_12, el, 84, 186 + dy, C_TEXT3, a, 1, 0);
+    jet_text(jet_font_12, tot, 156, 186 + dy, C_TEXT3, a, 1, 0);
   }
 
   // ряд маленьких кнопок
-  const float ry = 210 + dy;
+  const float ry = 214 + dy;
   jet_circle(34, ry, 17, PL_SMALL, a);
   icon_volume(34, ry, C_TEXT2, a);
   jet_circle(76, ry, 17, PL_SMALL, a);
@@ -794,12 +802,24 @@ static void detail_update(float dt) {
       } else {
         pl_wave += dt * 0.2094f;  // 36° за 3 с
         // кнопка с волной и кольцо — самая заметная часть, но всего ~108x108
-        jet_damage(66, 72, 174, 180);
+        jet_damage(66, 72, 174, 182);
         const int sec = (int)pl_pos;
         if (sec != pl_last_sec) {
           pl_last_sec = sec;
-          jet_damage(60, 160, 200, 182);
+          jet_damage(60, 176, 200, 198);
         }
+      }
+    }
+    // бегущая строка названия
+    const int tw = jet_text_width(jet_font_24, tr.title);
+    if (tw > 162) {
+      if (pl_marq_track != pl_track) pl_marq = 0, pl_marq_wait = 1.5f, pl_marq_track = pl_track;
+      if (pl_marq_wait > 0) {
+        pl_marq_wait -= dt;
+      } else {
+        pl_marq += dt * 40.0f;
+        jet_damage(56, 18, 222, 70);
+        if (pl_marq > tw + 40) pl_marq = 0, pl_marq_wait = 1.5f;
       }
     }
     // громкость: тянем ползунок, пока открыт
@@ -840,18 +860,18 @@ static void detail_update(float dt) {
       } else if (dx * dx + dyy * dyy < 50 * 50) {
         music_play = !music_play;
         jet_damage(64, 70, 176, 182);
-      } else if (near(76, 210, 24)) {
+      } else if (near(76, 214, 24)) {
         pl_goto(pl_track - 1);
         jet_damage_all();
-      } else if (near(164, 210, 24)) {
+      } else if (near(164, 214, 24)) {
         pl_goto(pl_track + 1);
         jet_damage_all();
-      } else if (near(34, 210, 24)) {
+      } else if (near(34, 214, 24)) {
         pl_vol_open = !pl_vol_open;
         jet_damage(20, 146, 220, 196);
-      } else if (near(206, 210, 24)) {
+      } else if (near(206, 214, 24)) {
         pl_like[pl_track] = !pl_like[pl_track];
-        jet_damage(184, 188, 228, 232);
+        jet_damage(184, 192, 228, 238);
       }
     }
   }
