@@ -331,6 +331,16 @@ static void save_ui() {
   ui_prefs.putBool("vib", vibro_on);
 }
 
+static void ui_set_timeout(int s) {
+  if (s < 0) s = 0;
+  if (s > 3600) s = 3600;
+  disp_timeout_s = (uint16_t)s;
+  for (int i = 0; i < 4; i++)
+    if (TIMEOUTS[i] == disp_timeout_s) timeout_idx = i;
+  save_ui();
+  jet_damage(20, 112, 220, 150);
+}
+
 static const char *timeout_text(uint16_t s) {
   static char b[12];
   if (!s) return "не гасить";
@@ -1278,6 +1288,7 @@ void setup() {
   jet_damage_all();
   last_activity = jet_ms();
   ble_set_media_sink(ui_media_state);
+  ble_set_timeout_sink(ui_set_timeout);
   ble_ui_autostart();  // часы видны телефону сразу после загрузки
   JET_LOG("ui: ready, free heap %u, psram %u\n", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
 }

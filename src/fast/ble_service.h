@@ -25,3 +25,6 @@ void ble_debug_line(const char *json);  // прогнать строку про�
 typedef void (*BleMediaState)(const char *title, const char *artist, bool playing, int vol, int vol_max);
 void ble_set_media_sink(BleMediaState sink);
 void ble_media_send(const char *cmd);  // {"cmd":"media_play_pause"} и т.п.
+
+typedef void (*BleTimeoutSink)(int seconds);
+void ble_set_timeout_sink(BleTimeoutSink sink);

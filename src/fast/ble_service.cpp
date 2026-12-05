@@ -33,6 +33,7 @@ struct BleLine {
 static QueueHandle_t s_q;
 static bool s_dbg_serial;
 static BleMediaState s_media_sink;
+static BleTimeoutSink s_timeout_sink;
 
 static void handle_line(const char *s);
 
@@ -179,6 +180,10 @@ void ble_set_media_sink(BleMediaState sink) {
   s_media_sink = sink;
 }
 
+void ble_set_timeout_sink(BleTimeoutSink sink) {
+  s_timeout_sink = sink;
+}
+
 void ble_media_send(const char *cmd) {
   if (!s_tx || s_state != BLE_UI_CONNECTED || !cmd) return;
   JET_LOG("ble tx: %s\n", cmd);
@@ -259,6 +264,11 @@ static void handle_line(const char *s) {
   } else if (!strcmp(cmd, "media_state")) {
     if (s_media_sink)
       s_media_sink(d["title"] | "", d["artist"] | "", d["playing"] | false, d["vol"] | 0, d["vol_max"] | 0);
+    JsonDocument r;
+    reply(r, id, true);
+  } else if (!strcmp(cmd, "timeout")) {
+    const int sec = d["s"] | 0;
+    if (s_timeout_sink) s_timeout_sink(sec);
     JsonDocument r;
     reply(r, id, true);
   } else if (!strcmp(cmd, "notify")) {
