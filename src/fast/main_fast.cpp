@@ -648,6 +648,11 @@ static uint8_t battery_pct = 100;
 static bool battery_charging;
 static uint16_t battery_ma;
 static uint32_t battery_at;
+#define BATT_HIST 64
+static float batt_hist[BATT_HIST];
+static int batt_hist_n;
+static uint32_t batt_hist_at;
+static time_t charge_end_at;
 static float steps_anim;
 static char steps_txt[16], steps_old_txt[16];
 static float steps_roll_t = 1;
@@ -1443,6 +1448,28 @@ static void about_open() {
   go(SC_ABOUT);
 }
 
+static void batt_glow_chart(float x0, float y0, float x1, float y1, const float *v, int n, float lo, float hi,
+                             uint32_t c, float a) {
+  if (n < 1) return;
+  float px[BATT_HIST], py[BATT_HIST];
+  const float slot = (x1 - x0) / fmaxf(1.0f, (float)(n - 1));
+  for (int i = 0; i < n; i++) {
+    px[i] = x1 - (n - 1 - i) * slot;
+    const float t = jet_clamp01((v[i] - lo) / fmaxf(0.001f, hi - lo));
+    py[i] = y1 - t * (y1 - y0);
+  }
+  if (n == 1) {
+    jet_circle(px[0], py[0], 3.5f, c, a);
+    jet_line(px[0], py[0], px[0], y1, 2.0f, c, 0.15f * a);
+    return;
+  }
+  // заливка под кривой + свечение + яркая линия
+  for (int i = 0; i < n; i++) jet_line(px[i], py[i], px[i], y1, 2.0f, c, 0.14f * a);
+  for (int i = 1; i < n; i++) jet_line(px[i-1], py[i-1], px[i], py[i], 7.0f, c, 0.22f * a);
+  for (int i = 1; i < n; i++) jet_line(px[i-1], py[i-1], px[i], py[i], 2.0f, c, a);
+  jet_circle(px[n-1], py[n-1], 3.5f, c, a);
+}
+
 static void about_chart(float x0, float y0, float x1, float y1, const float *v, int n, float lo, float hi,
                         uint32_t c, float a) {
   if (n < 2) return;
@@ -1595,20 +1622,37 @@ static void draw_about_detail(float a) {
     jet_text(jet_font_12, "PSRAM 8 МБ · heap_caps", 120, 224, C_TEXT3, a, 1, -1);
   } else if (k == 2) {
     const int pct = d.batt_pct < 0 ? 0 : d.batt_pct;
-    jet_ring(120, 108, 54, 9, 0, 0, 0x2B2B31, a);
-    jet_ring(120, 108, 54, 9, pct / 100.0f, c, 0, a);
     snprintf(b, sizeof(b), "%d%%", pct);
-    text_mid(jet_font_40, b, 120, 108, C_TEXT, a, -1);
-    snprintf(b, sizeof(b), "%.2f В · %s", d.batt_mv / 1000.0f, d.usb ? "USB" : (d.charging ? "заряд" : "батарея"));
-    jet_text(jet_font_16, b, 120, 168, C_TEXT2, a, 1, -1);
-    jet_text(jet_font_12, "Ток заряда, мА (не более 400)", 120, 188, C_TEXT3, a, 1, -1);
+    text_mid(jet_font_40, b, 120, 70, C_TEXT, a, -1);
+    // сколько прошло с момента снятия с зарядки / зарядка
+    if (d.charging) {
+      snprintf(b, sizeof(b), "заряжается · %.2f В", d.batt_mv / 1000.0f);
+    } else if (charge_end_at > 0) {
+      const time_t now = time(nullptr);
+      uint32_t secs = now > charge_end_at ? (uint32_t)(now - charge_end_at) : 0;
+      snprintf(b, sizeof(b), "снято с зарядки %u ч %u мин назад", (unsigned)(secs / 3600), (unsigned)((secs % 3600) / 60));
+    } else {
+      snprintf(b, sizeof(b), "нет данных о зарядке");
+    }
+    jet_text(jet_font_12, b, 120, 92, C_TEXT3, a, 1, -1);
+    // график заряда с glow-эффектом
+    batt_glow_chart(22, 110, 218, 160, batt_hist, batt_hist_n, 0, 100, c, a);
+    // прогноз остатка (не более 30 часов)
+    if (d.charging) {
+      snprintf(b, sizeof(b), "до 100%% · %s", d.usb ? "USB" : "зарядка");
+    } else {
+      const int remain_min = pct * 30 * 60 / 100;
+      snprintf(b, sizeof(b), "осталось ~%d ч %d мин", remain_min / 60, remain_min % 60);
+    }
+    jet_text(jet_font_12, b, 120, 176, C_TEXT2, a, 1, -1);
+    // ток заряда (не более 400 мА)
     static const uint16_t CHG[] = {100, 200, 300, 400};
     for (int i = 0; i < 4; i++) {
       const float x = 18 + i * 52;
       const bool on = charge_ma == CHG[i];
-      jet_rrect(x, 206, x + 48, 230, 11, on ? C_GREEN : 0x222227, a);
+      jet_rrect(x, 198, x + 48, 224, 11, on ? C_GREEN : 0x222227, a);
       snprintf(b, sizeof(b), "%u", CHG[i]);
-      jet_text(jet_font_12, b, x + 24, 212, on ? 0x06210F : C_TEXT2, a, 1, -1);
+      jet_text(jet_font_12, b, x + 24, 204, on ? 0x06210F : C_TEXT2, a, 1, -1);
     }
   } else if (k == 3) {
     snprintf(b, sizeof(b), "%.2f g", d.g);
@@ -2480,7 +2524,7 @@ static void about_update(float dt) {
                          jet_finger.edge == JET_EDGE_LEFT && jet_finger.x > jet_finger.x0 + 55;
 
   if (detail) {
-    if (about_detail == 2 && jet_finger.tap && jet_finger.y > 202 && jet_finger.y < 236) {
+    if (about_detail == 2 && jet_finger.tap && jet_finger.y > 194 && jet_finger.y < 230) {
       const int i = (int)((jet_finger.x - 18) / 52);
       static const uint16_t CHG[] = {100, 200, 300, 400};
       if (i >= 0 && i < 4) {
@@ -2785,11 +2829,24 @@ static void update(float dt) {
   if (jet_ms() - battery_at > 5000) {
     battery_at = jet_ms();
     const JetBattery b = jet_battery();
+    const bool was_charging = battery_charging;
     battery_charging = b.ok && b.charging;
     battery_ma = jet_charge_current_ma();
     if (b.ok && b.percent >= 0 && (uint8_t)b.percent != battery_pct) {
       battery_pct = (uint8_t)b.percent;
       if (screen == SC_FACE) jet_damage(40, 188, 200, 214);
+    }
+    // переход из зарядки в работу — фиксируем момент снятия с зарядки
+    if (was_charging && !battery_charging) {
+      charge_end_at = time(nullptr);
+      ui_prefs.putULong64("chgend", (uint64_t)charge_end_at);
+      JET_LOG("battery: unplugged at %lu\n", (unsigned long)charge_end_at);
+    }
+    // история заряда раз в минуту
+    if (jet_ms() - batt_hist_at > 60000) {
+      batt_hist_at = jet_ms();
+      if (batt_hist_n < BATT_HIST) batt_hist[batt_hist_n++] = battery_pct;
+      else { memmove(batt_hist, batt_hist + 1, (BATT_HIST - 1) * sizeof(float)); batt_hist[BATT_HIST - 1] = battery_pct; }
     }
   }
 
@@ -2954,6 +3011,7 @@ void setup() {
   vibro_on = ui_prefs.getBool("vib", true);
   sw_steps_on = ui_prefs.getBool("swstep", false);
   charge_ma = ui_prefs.getUShort("chg", 200);
+  charge_end_at = (time_t)ui_prefs.getULong64("chgend", 0);
   if (charge_ma != 100 && charge_ma != 200 && charge_ma != 300 && charge_ma != 400) charge_ma = 200;
   for (int i = 0; i < 4; i++) if (TIMEOUTS[i] == disp_timeout_s) timeout_idx = i;
   roll_init();
@@ -3001,6 +3059,9 @@ void setup() {
   clock_update();
   jet_damage_all();
   last_activity = jet_ms();
+  batt_hist[0] = battery_pct;
+  batt_hist_n = 1;
+  batt_hist_at = jet_ms();
   if (!notif_q) notif_q = xQueueCreate(8, sizeof(NotifMsg));
   ble_set_notify_sink(ui_notify);
   ble_set_media_sink(ui_media_state);
