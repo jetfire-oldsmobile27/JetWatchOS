@@ -37,6 +37,7 @@ static bool s_dbg_serial;
 static BleMediaState s_media_sink;
 static BleTimeoutSink s_timeout_sink;
 static BleNotifySink s_notify_sink;
+extern bool ui_brightness_locked();
 
 static void handle_line(const char *s);
 
@@ -262,12 +263,18 @@ static void handle_line(const char *s) {
     r["ps"] = false;
     reply(r, id, true);
   } else if (!strcmp(cmd, "brightness")) {
-    int v = d["v"] | -1;
-    if (v < 20) v = 20;
-    if (v > 255) v = 255;
-    jet_brightness((uint8_t)v);
-    JsonDocument r;
-    reply(r, id, true);
+    if (ui_brightness_locked()) {
+      JsonDocument r;
+      r["err"] = "flashlight";
+      reply(r, id, false);
+    } else {
+      int v = d["v"] | -1;
+      if (v < 20) v = 20;
+      if (v > 255) v = 255;
+      jet_brightness((uint8_t)v);
+      JsonDocument r;
+      reply(r, id, true);
+    }
   } else if (!strcmp(cmd, "time_sync")) {
     const long long t = d["unix"] | 0LL;
     if (t > 1735689600LL) {

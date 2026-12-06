@@ -135,6 +135,9 @@ struct JetBattery {
   uint16_t mv;
 };
 JetBattery jet_battery();
+// Зарядный ток AXP2101: только 100/200/300/400 мА, выше 400 не выставляется.
+uint16_t jet_charge_current_ma();
+bool jet_set_charge_current_ma(uint16_t ma);
 
 // ---------------- system ----------------
 void jet_set_cpu_mhz(uint32_t mhz);

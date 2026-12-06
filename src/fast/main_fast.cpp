@@ -16,6 +16,8 @@
 #include "alarm_service.h"
 #include "album_art.h"
 #include "about_service.h"
+#include "ir_app.h"
+#include "ir_service.h"
 #include <Preferences.h>
 #include <esp_heap_caps.h>
 #include <ctype.h>
@@ -44,7 +46,7 @@ enum : uint32_t {
 };
 
 // ---------------- экраны ----------------
-enum { SC_FACE, SC_LIST, SC_DETAIL, SC_ABOUT, SC_COUNT };
+enum { SC_FACE, SC_LIST, SC_DETAIL, SC_ABOUT, SC_FLASHLIGHT, SC_COUNT };
 static int screen = SC_FACE;
 static int detail_app = -1;
 
@@ -54,17 +56,33 @@ struct AppDef {
   uint32_t color;
   uint8_t icon;
 };
-static const AppDef APPS[] = {
+enum AppId {
+  APP_FACE = 0,
+  APP_STEPS,
+  APP_MUSIC,
+  APP_PHONE,
+  APP_NOTIF,
+  APP_SETTINGS,
+  APP_TIMER,
+  APP_ALARM,
+  APP_IR,
+  APP_FLASHLIGHT,
+  APP_ABOUT,
+  APP_N
+};
+static const AppDef APPS[APP_N] = {
     {"Циферблат", "Вернуться на главный", 0x8E8E93, 0},
     {"Шаги", "8 432 из 10 000", C_ACCENT, 1},
-    {"Настройки", "Яркость и звук", C_BLUE, 2},
-    {"Таймер", "Секундомер и таймер", C_GREEN, 3},
     {"Музыка", "Сейчас играет", C_PURPLE, 4},
     {"Телефон", "Связь с телефоном", C_BLUE, 5},
     {"Уведомления", "Нет новых", C_GREEN, 6},
+    {"Настройки", "Яркость и звук", C_BLUE, 2},
+    {"Таймер", "Секундомер и таймер", C_GREEN, 3},
     {"Будильник", "07:00 · выкл", C_ACCENT, 7},
+    {"Пульт", "Инфракрасный", 0xE0A030, 8},
+    {"Фонарик", "Максимальная яркость", 0xFFE082, 9},
+    {"Об устройстве", "Процессор и память", C_TEXT2, 10},
 };
-static const int APP_N = sizeof(APPS) / sizeof(APPS[0]);
 
 // ---------------- переходы ----------------
 static bool trans_active;
@@ -79,8 +97,11 @@ static int trans_from, trans_to;
 static float trans_t;
 #define TRANS_DUR 0.26f
 
+static void flashlight_leave();
+
 static void go(int to) {
   if (trans_active || to == screen) return;
+  if (screen == SC_FLASHLIGHT && to != SC_FLASHLIGHT) flashlight_leave();
   trans_horizontal = false;
   JET_LOG("go %d -> %d (app %d)\n", screen, to, detail_app);
   trans_active = true;
@@ -98,7 +119,8 @@ static int about_detail = -1;  // -1 — сетка About, иначе откры
 static int back_screen_target() {
   if (screen == SC_DETAIL) return SC_LIST;
   if (screen == SC_LIST) return SC_FACE;
-  if (screen == SC_ABOUT) return SC_DETAIL;
+  if (screen == SC_ABOUT) return SC_LIST;
+  if (screen == SC_FLASHLIGHT) return SC_LIST;
   return -1;
 }
 
@@ -464,7 +486,7 @@ static void tmr_tick(float dt) {
       tmr_beat = 1;
       tmr_pulse_at = 0;
       if (jet_display_is_on()) jet_damage_all();
-    } else if (jet_display_is_on() && detail_app == 3 && tm_mode == 1) {
+    } else if (jet_display_is_on() && detail_app == APP_TIMER && tm_mode == 1) {
       static int seen = -1;
       if ((int)tmr_left != seen) {
         seen = (int)tmr_left;
@@ -507,6 +529,7 @@ static int pl_last_sec = -1;
 
 // ---------------- настройки и таймаут экрана ----------------
 static Preferences ui_prefs;
+static uint16_t charge_ma = 200;
 static uint16_t disp_timeout_s = 30;
 static bool sound_on = true;
 static bool vibro_on = true;
@@ -520,6 +543,7 @@ static void save_ui() {
   ui_prefs.putUShort("timeout", disp_timeout_s);
   ui_prefs.putBool("sound", sound_on);
   ui_prefs.putBool("vib", vibro_on);
+  ui_prefs.putUShort("chg", charge_ma);
 }
 
 static void ui_set_timeout(int s) {
@@ -571,6 +595,8 @@ static int bt_last_state = -1;
 static volatile int bt_req;  // 1 — включить, 2 — отмена, 3 — отключить (выполняется из loop)
 
 static uint8_t battery_pct = 100;
+static bool battery_charging;
+static uint16_t battery_ma;
 static uint32_t battery_at;
 static float steps_anim;
 
@@ -645,13 +671,47 @@ static void draw_icon(int id, float cx, float cy, uint32_t c, float a) {
       jet_circle(cx - 7, cy - 8, 2.4f, c, a);
       jet_circle(cx + 7, cy - 8, 2.4f, c, a);
       break;
-    default:  // помидор-таймер
-      jet_circle(cx, cy + 1, 8, c, a);
-      jet_circle(cx, cy - 8, 2, c, a);
-      jet_line(cx - 3, cy - 6, cx, cy - 10, 1.6f, c, a);
-      jet_line(cx + 3, cy - 6, cx, cy - 10, 1.6f, c, a);
+    case 8:  // ИК-пульт
+      jet_rrect(cx - 8, cy - 5, cx + 8, cy + 7, 3, c, a);
+      jet_circle(cx, cy + 1, 2.2f, c, a);
+      jet_ring(cx, cy - 10, 4, 1.4f, 1, c, 0, a);
+      break;
+    case 9:  // фонарик
+      jet_rrect(cx - 4, cy - 3, cx + 4, cy + 9, 2, c, a);
+      jet_triangle(cx - 4, cy - 3, cx - 4, cy + 3, cx - 10, cy, c, a);
+      jet_line(cx + 6, cy - 8, cx + 11, cy - 12, 1.4f, c, a);
+      jet_line(cx + 8, cy - 2, cx + 13, cy - 2, 1.4f, c, a);
+      break;
+    default:  // инфо
+      jet_ring(cx, cy, 9, 1.8f, 1, c, 0, a);
+      jet_circle(cx, cy - 4, 1.6f, c, a);
+      jet_line(cx, cy - 1, cx, cy + 5, 2, c, a);
       break;
   }
+}
+
+static bool flash_on;
+static uint8_t flash_saved_bright;
+
+static void flashlight_leave() {
+  if (!flash_on) return;
+  flash_on = false;
+  jet_brightness(flash_saved_bright ? flash_saved_bright : 180);
+}
+
+static void flashlight_enter() {
+  if (flash_on) return;
+  flash_saved_bright = jet_brightness_get();
+  flash_on = true;
+  jet_brightness(255);
+  detail_app = -1;
+  go(SC_FLASHLIGHT);
+}
+
+bool ui_brightness_locked() { return screen == SC_FLASHLIGHT; }
+
+static void draw_flashlight(float dy) {
+  jet_clear(0, (int)dy, JET_W - 1, (int)(JET_H - 1 + dy), 0xFFFFFF);
 }
 
 static void draw_frame(float a, float dy);
@@ -670,8 +730,9 @@ static void draw_face(float a, float dy) {
   jet_text(jet_font_16, date_str, 120, 172 + dy, C_TEXT2, a, 1, 0);
 
   // заряд
-  char b[24];
-  snprintf(b, sizeof(b), "заряд %d%%", battery_pct);
+  char b[32];
+  if (battery_charging) snprintf(b, sizeof(b), "заряд %d%% · %u мА", battery_pct, (unsigned)battery_ma);
+  else snprintf(b, sizeof(b), "заряд %d%%", battery_pct);
   jet_text(jet_font_12, b, 120, 198 + dy, C_TEXT3, a, 1, 0);
 
 }
@@ -689,13 +750,13 @@ static void draw_app_row(int i, float y, float a, bool pressed, float sc) {
   const float tsc = bw > 136 ? 136.0f / bw : 1.0f;
   jet_text(jet_font_24, d.name, X(-52), Y(-23), C_TEXT, a, 0, bg, tsc * sc);
   char sub[40];
-  if (i == 1) snprintf(sub, sizeof(sub), "%lu из 10 000", (unsigned long)steps_today());
-  else if (i == 3) snprintf(sub, sizeof(sub), "%s · %s", tm_mode ? "Таймер" : "Секундомер",
+  if (i == APP_STEPS) snprintf(sub, sizeof(sub), "%lu из 10 000", (unsigned long)steps_today());
+  else if (i == APP_TIMER) snprintf(sub, sizeof(sub), "%s · %s", tm_mode ? "Таймер" : "Секундомер",
                              tm_mode ? (tmr_run ? "идёт" : "пауза") : (timer_run ? "идёт" : "пауза"));
-  else if (i == 6) snprintf(sub, sizeof(sub), notif_unread ? "%d новых" : "Нет новых", notif_unread);
-  else if (i == 7) snprintf(sub, sizeof(sub), "%02u:%02u · %s", alarm_minutes() / 60, alarm_minutes() % 60,
+  else if (i == APP_NOTIF) snprintf(sub, sizeof(sub), notif_unread ? "%d новых" : "Нет новых", notif_unread);
+  else if (i == APP_ALARM) snprintf(sub, sizeof(sub), "%02u:%02u · %s", alarm_minutes() / 60, alarm_minutes() % 60,
                              alarm_enabled() ? "вкл" : "выкл");
-  jet_text(jet_font_12, (i == 1 || i >= 6) ? sub : d.sub, X(-52), Y(10), C_TEXT2, a, 0, bg, sc);
+  jet_text(jet_font_12, (i == APP_STEPS || i == APP_NOTIF || i == APP_ALARM) ? sub : d.sub, X(-52), Y(10), C_TEXT2, a, 0, bg, sc);
   jet_line(X(100), Y(-6), X(106), Y(0), 1.8f * sc, C_TEXT3, a);
   jet_line(X(106), Y(0), X(100), Y(6), 1.8f * sc, C_TEXT3, a);
 }
@@ -807,10 +868,6 @@ static void draw_detail_settings(float a, float dy) {
   jet_text(jet_font_16, "Вибрация", 30, 186 + dy, C_TEXT, a, 0, 0);
   draw_switch(180, 174 + dy, vibro_on, a);
 
-  jet_rrect(20, 206 + dy, 220, 236 + dy, 12, 0x1E1E22, a);
-  jet_text(jet_font_16, "Об устройстве", 30, 216 + dy, C_TEXT, a, 0, 0x1E1E22);
-  jet_line(208, 213 + dy, 216, 221 + dy, 2, C_TEXT2, a);
-  jet_line(216, 221 + dy, 208, 229 + dy, 2, C_TEXT2, a);
 }
 
 static void draw_detail_timer(float a, float dy) {
@@ -1297,7 +1354,7 @@ static void about_open() {
   about_seen_ver = about_version();
   about_seen_mver = about_motion_version();
   about_detail = -1;
-  detail_app = 2;
+  detail_app = -1;
   go(SC_ABOUT);
 }
 
@@ -1450,13 +1507,21 @@ static void draw_about_detail(float a) {
     jet_text(jet_font_12, "PSRAM 8 МБ · heap_caps", 120, 224, C_TEXT3, a, 1, -1);
   } else if (k == 2) {
     const int pct = d.batt_pct < 0 ? 0 : d.batt_pct;
-    jet_ring(120, 112, 58, 9, 0, 0, 0x2B2B31, a);
-    jet_ring(120, 112, 58, 9, pct / 100.0f, c, 0, a);
+    jet_ring(120, 108, 54, 9, 0, 0, 0x2B2B31, a);
+    jet_ring(120, 108, 54, 9, pct / 100.0f, c, 0, a);
     snprintf(b, sizeof(b), "%d%%", pct);
-    text_mid(jet_font_40, b, 120, 112, C_TEXT, a, -1);
+    text_mid(jet_font_40, b, 120, 108, C_TEXT, a, -1);
     snprintf(b, sizeof(b), "%.2f В · %s", d.batt_mv / 1000.0f, d.usb ? "USB" : (d.charging ? "заряд" : "батарея"));
-    jet_text(jet_font_16, b, 120, 186, C_TEXT2, a, 1, -1);
-    jet_text(jet_font_12, "AXP2101 · заряд и питание", 120, 224, C_TEXT3, a, 1, -1);
+    jet_text(jet_font_16, b, 120, 168, C_TEXT2, a, 1, -1);
+    jet_text(jet_font_12, "Ток заряда, мА (не более 400)", 120, 188, C_TEXT3, a, 1, -1);
+    static const uint16_t CHG[] = {100, 200, 300, 400};
+    for (int i = 0; i < 4; i++) {
+      const float x = 18 + i * 52;
+      const bool on = charge_ma == CHG[i];
+      jet_rrect(x, 206, x + 48, 230, 11, on ? C_GREEN : 0x222227, a);
+      snprintf(b, sizeof(b), "%u", CHG[i]);
+      jet_text(jet_font_12, b, x + 24, 212, on ? 0x06210F : C_TEXT2, a, 1, -1);
+    }
   } else if (k == 3) {
     snprintf(b, sizeof(b), "%.2f g", d.g);
     text_mid(jet_font_40, b, 120, 74, C_TEXT, a, -1);
@@ -1519,25 +1584,26 @@ static void draw_detail(float a, float dy) {
   if (detail_app >= 0 && detail_app != 4) {  // у плеера своя шапка без подписи «Музыка»
     const char *name = APPS[detail_app].name;
     const int bw = jet_text_width(jet_font_24, name);
-    const float maxw = detail_app == 6 ? 132.0f : 155.0f;
+    const float maxw = detail_app == APP_NOTIF ? 132.0f : 155.0f;
     const float sc = bw > maxw ? maxw / bw : 1.0f;
-    const float tx = detail_app == 6 ? 126.0f : 136.0f;
+    const float tx = detail_app == APP_NOTIF ? 126.0f : 136.0f;
     jet_text(jet_font_24, name, tx, 18 + dy + (jet_font_24.line - jet_font_24.line * sc) * 0.5f,
              C_TEXT, a, 1, 0, sc);
-    if (detail_app == 6) {  // очистить всё
+    if (detail_app == APP_NOTIF) {  // очистить всё
       jet_circle(218, 30 + dy, 11, 0x2A1414, a);
       jet_line(214, 26 + dy, 222, 34 + dy, 1.6f, 0xFF8A80, a);
       jet_line(222, 26 + dy, 214, 34 + dy, 1.6f, 0xFF8A80, a);
     }
   }
   switch (detail_app) {
-    case 1: draw_detail_steps(a, dy); break;
-    case 2: draw_detail_settings(a, dy); break;
-    case 3: draw_detail_timer(a, dy); break;
-    case 4: draw_detail_music(a, dy); break;
-    case 5: draw_detail_phone(a, dy); break;
-    case 6: draw_detail_notifications(a, dy); break;
-    case 7: draw_detail_alarm(a, dy); break;
+    case APP_STEPS: draw_detail_steps(a, dy); break;
+    case APP_SETTINGS: draw_detail_settings(a, dy); break;
+    case APP_TIMER: draw_detail_timer(a, dy); break;
+    case APP_MUSIC: draw_detail_music(a, dy); break;
+    case APP_PHONE: draw_detail_phone(a, dy); break;
+    case APP_NOTIF: draw_detail_notifications(a, dy); break;
+    case APP_ALARM: draw_detail_alarm(a, dy); break;
+    case APP_IR: ir_app_draw(a, dy); break;
     default: break;
   }
 }
@@ -1549,6 +1615,7 @@ static void draw_screen(int sc, float a, float dy) {
     case SC_LIST: draw_list(a, dy); break;
     case SC_DETAIL: draw_detail(a, dy); break;
     case SC_ABOUT: draw_about(a, dy); break;
+    case SC_FLASHLIGHT: draw_flashlight(dy); break;
     default: break;
   }
   jet_clip_clear();
@@ -1556,7 +1623,7 @@ static void draw_screen(int sc, float a, float dy) {
 
 // Въезжает снизу: список из циферблата и экран приложения; сверху — циферблат и список
 static bool slide_from_bottom(int from, int to) {
-  if (to == SC_ABOUT) return true;
+  if (to == SC_ABOUT || to == SC_FLASHLIGHT) return true;
   if (to == SC_DETAIL && from != SC_ABOUT) return true;
   return (to == SC_LIST && from == SC_FACE);
 }
@@ -1631,14 +1698,17 @@ static void open_app(int i) {
     return;
   }
   detail_app = i;
-  if (i == 3) timer_run = false;
-  if (i == 1) steps_anim = 0;
-  if (i == 4) {
+  if (i == APP_ABOUT) { about_open(); return; }
+  if (i == APP_FLASHLIGHT) { flashlight_enter(); return; }
+  if (i == APP_TIMER) timer_run = false;
+  if (i == APP_STEPS) steps_anim = 0;
+  if (i == APP_IR) { ir_app_enter(); detail_app = APP_IR; go(SC_DETAIL); return; }
+  if (i == APP_MUSIC) {
     music_play = true;
     pl_marq_track = -1;
     pl_last_sec = -1;
   }
-  if (i == 6) {
+  if (i == APP_NOTIF) {
     notif_unread = 0;
     banner_on = false;
     notif_scroll = 0;
@@ -1736,7 +1806,7 @@ static void list_update(float dt) {
 }
 
 static void detail_update(float dt) {
-  if (detail_app == 2) {
+  if (detail_app == APP_SETTINGS) {
     bright = jet_brightness_get();  // яркость могли поменять по BLE
     if (jet_finger.down && (jet_finger.dragging || jet_finger.pressed) && jet_finger.y0 > 78 && jet_finger.y0 < 110) {
       if (jet_finger.y > 80 && jet_finger.y < 108 && jet_finger.x > 20 && jet_finger.x < 220) {
@@ -1773,13 +1843,11 @@ static void detail_update(float dt) {
         if (vibro_on) haptics_click();
         save_ui();
         jet_damage(168, 162, 232, 200);
-      } else if (y > 204 && y < 238) {
-        about_open();
       }
     }
     if (jet_finger.released) save_ui();
   }
-  if (detail_app == 1) {
+  if (detail_app == APP_STEPS) {
     static uint32_t last_steps;
     const uint32_t n = steps_today();
     if (n != last_steps) {
@@ -1791,7 +1859,7 @@ static void detail_update(float dt) {
       jet_damage(16, 120, 224, 236);
     }
   }
-  if (detail_app == 3) {
+  if (detail_app == APP_TIMER) {
     const float before = tab_s.x;
     jet_spring_run(tab_s, jet_spring(0.5f, 0.9f), dt);
     if (fabsf(tab_s.x - before) > 0.001f) jet_damage(12, 52, 228, 84);
@@ -1899,7 +1967,7 @@ static void detail_update(float dt) {
       }
     }
   }
-  if (detail_app == 6) {
+  if (detail_app == APP_NOTIF) {
     const float maxs = notif_max_scroll();
     if (jet_finger.dragging && !jet_finger.horiz && jet_finger.down) {
       if (!notif_drag) {
@@ -1954,7 +2022,7 @@ static void detail_update(float dt) {
     }
   }
 
-  if (detail_app == 7) {
+  if (detail_app == APP_ALARM) {
     const float cx = 120, cy = 132, R = 72;
     const float km = alarm_minutes() / 1440.0f * 6.2831853f;
     const float kx = cx + sinf(km) * R, ky = cy - cosf(km) * R;
@@ -2023,7 +2091,7 @@ static void detail_update(float dt) {
       jet_damage(20, 202, 220, 240);
     }
   }
-  if (detail_app == 5) {
+  if (detail_app == APP_PHONE) {
     const int st = ble_ui_state();
     if (st != bt_last_state) {
       bt_last_state = st;
@@ -2045,7 +2113,8 @@ static void detail_update(float dt) {
       jet_damage(24, 188, 216, 238);
     }
   }
-  if (detail_app == 4) {
+  if (detail_app == APP_IR) { ir_app_update(dt); }
+  if (detail_app == APP_MUSIC) {
     if (!pl_remote) {
       const PlTrack &tr = PL_TRACKS[pl_track];
       if (music_play) {
@@ -2125,7 +2194,7 @@ static void detail_update(float dt) {
       ui_back();
       return;
     }
-    if (detail_app == 5 && x > 28 && x < 212 && y > 194 && y < 232) {
+    if (detail_app == APP_PHONE && x > 28 && x < 212 && y > 194 && y < 232) {
       const int st = ble_ui_state();
       if (st == 0) {
         bt_req = 1;
@@ -2139,7 +2208,8 @@ static void detail_update(float dt) {
         jet_damage(24, 188, 216, 238);
       }
     }
-    if (detail_app == 4) {
+    if (detail_app == APP_IR) { ir_app_update(dt); }
+  if (detail_app == APP_MUSIC) {
       const float bx = art_ready() ? 168.0f : 120.0f;
       const float dx = x - bx, dyy = y - 126;
       auto near = [&](float px, float py, float r) {
@@ -2216,6 +2286,17 @@ static void about_update(float dt) {
                          jet_finger.edge == JET_EDGE_LEFT && jet_finger.x > jet_finger.x0 + 55;
 
   if (detail) {
+    if (detail == 2 && jet_finger.tap && jet_finger.y > 202 && jet_finger.y < 236) {
+      const int i = (int)((jet_finger.x - 18) / 52);
+      static const uint16_t CHG[] = {100, 200, 300, 400};
+      if (i >= 0 && i < 4) {
+        charge_ma = CHG[i];
+        if (!jet_set_charge_current_ma(charge_ma)) charge_ma = jet_charge_current_ma();
+        save_ui();
+        haptics_click();
+        jet_damage(16, 194, 224, 238);
+      }
+    }
     if (detail == 3 && motion_moved) jet_damage(44, 104, 200, 226);
     if (about_version() != about_seen_ver) {
       about_seen_ver = about_version();
@@ -2418,6 +2499,7 @@ static void update(float dt) {
   }
   if (jet_finger.down || jet_finger.pressed) last_activity = jet_ms();
   if (jet_finger.tap) haptics_click();
+  if (screen == SC_FLASHLIGHT) last_activity = jet_ms();
   if (disp_timeout_s && (int32_t)(jet_ms() - last_activity) > (int32_t)disp_timeout_s * 1000) {
     jet_display_on(false);
     JET_LOG("display: off after %u s\n", (unsigned)disp_timeout_s);
@@ -2453,6 +2535,8 @@ static void update(float dt) {
   if (jet_ms() - battery_at > 5000) {
     battery_at = jet_ms();
     const JetBattery b = jet_battery();
+    battery_charging = b.ok && b.charging;
+    battery_ma = jet_charge_current_ma();
     if (b.ok && b.percent >= 0 && (uint8_t)b.percent != battery_pct) {
       battery_pct = (uint8_t)b.percent;
       if (screen == SC_FACE) jet_damage(40, 188, 200, 214);
@@ -2500,7 +2584,6 @@ static void update(float dt) {
       saved = about_detail;
     } else {
       target = back_screen_target();
-      if (screen == SC_ABOUT) detail_app = 2;
     }
     if (target >= 0) {
       if (!trans_snap) trans_snap = (uint16_t *)heap_caps_malloc((size_t)JET_W * JET_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -2542,6 +2625,7 @@ static void update(float dt) {
     const float speed = JET_W / 0.14f;
     swipe_x += (swipe_commit ? speed : -speed) * dt;
     if (swipe_x >= JET_W) {
+      if (screen == SC_FLASHLIGHT && swipe_target != SC_FLASHLIGHT) flashlight_leave();
       if (swipe_target != screen) screen = swipe_target;
       swipe_back = false;
       swipe_close = false;
@@ -2618,17 +2702,27 @@ void setup() {
   disp_timeout_s = ui_prefs.getUShort("timeout", 30);
   sound_on = ui_prefs.getBool("sound", true);
   vibro_on = ui_prefs.getBool("vib", true);
+  charge_ma = ui_prefs.getUShort("chg", 200);
+  if (charge_ma != 100 && charge_ma != 200 && charge_ma != 300 && charge_ma != 400) charge_ma = 200;
   for (int i = 0; i < 4; i++) if (TIMEOUTS[i] == disp_timeout_s) timeout_idx = i;
   roll_init();
   scroll_s.x = 0, scroll_s.target = 0, scroll_s.v = 0;
   if (!jet_begin(update, draw, JetConfig{(uint8_t)bright, true})) {
     Serial.println("jet_begin failed");
   }
+  // Никогда не оставляем на PMU ток выше 400 мА; если в регистре больше — сбрасываем на 200.
+  if (jet_charge_current_ma() > 400) charge_ma = 200;
+  if (!jet_set_charge_current_ma(charge_ma)) {
+    charge_ma = jet_charge_current_ma();
+    if (charge_ma > 400) { charge_ma = 200; jet_set_charge_current_ma(charge_ma); }
+  }
+  JET_LOG("pmu: charge current %u mA\n", (unsigned)charge_ma);
   time_init();
   steps_begin();
   about_begin();
   alarm_begin();
   haptics_begin();
+  ir_begin();
   haptics_enabled(vibro_on);
   clock_update();
   memcpy(clock_str, fresh_clock, 5);
@@ -2680,10 +2774,10 @@ static void serial_cmd() {
         break;
       case 'f': go(SC_FACE); break;
       case 'l': go(SC_LIST); break;
-      case 's': open_app(1); break;
-      case 'c': open_app(5); break;
+      case 's': open_app(APP_STEPS); break;
+      case 'c': open_app(APP_PHONE); break;
       case 'a':
-        open_app(7);
+        open_app(APP_ALARM);
         break;
       case 'A':
         alarm_force_ring();
@@ -2694,17 +2788,26 @@ static void serial_cmd() {
         jet_damage_all();
         break;
       case 'n':
-        notif_unread = 0;
-        banner_on = false;
-        detail_app = 6;
-        notif_scroll = 0;
-        notif_s.x = notif_s.target = 0;
-        if (screen == SC_DETAIL) jet_damage_all();
-        else go(SC_DETAIL);
+        open_app(APP_NOTIF);
         break;
-      case 't': open_app(3); break;
+      case 't': open_app(APP_TIMER); break;
       case 'i':
         about_open();
+        break;
+      case 'h':
+        about_open();
+        about_detail = 2;
+        jet_damage_all();
+        break;
+      case 'r':
+        open_app(APP_IR);
+        break;
+      case 'E':
+        open_app(APP_IR);
+        ir_app_set_tab(1);
+        break;
+      case 'g':
+        open_app(APP_FLASHLIGHT);
         break;
       case 'T':
         tm_mode = tm_mode ? 0 : 1;
@@ -2721,8 +2824,8 @@ static void serial_cmd() {
         timer_run = false;
         jet_damage_all();
         break;
-      case 'm': open_app(4); break;
-      case 'd': open_app(2); break;
+      case 'm': open_app(APP_MUSIC); break;
+      case 'd': open_app(APP_SETTINGS); break;
       case '+':
         bright = bright > 230 ? 255 : bright + 25;
         jet_brightness(bright);

@@ -122,6 +122,31 @@ JetBattery jpmu_battery() {
   return b;
 }
 
+uint16_t jet_charge_current_ma() {
+  if (!pmu_dev) return 0;
+  uint8_t v = 0;
+  if (!pmu_r(0x62, &v, 1)) return 0;
+  static const uint16_t table[11] = {0, 0, 0, 0, 100, 125, 150, 175, 200, 300, 400};
+  v &= 0x1F;
+  return v <= 10 ? table[v] : 0;
+}
+
+bool jet_set_charge_current_ma(uint16_t ma) {
+  if (!pmu_dev || ma > 400) return false;  // жёсткий предел: никогда не выше 400 мА
+  uint8_t code;
+  switch (ma) {
+    case 100: code = 4; break;
+    case 200: code = 8; break;
+    case 300: code = 9; break;
+    case 400: code = 10; break;
+    default: return false;
+  }
+  uint8_t v = 0;
+  if (!pmu_r(0x62, &v, 1)) return false;
+  if (!pmu_w(0x62, (uint8_t)((v & 0xE0) | code))) return false;
+  return jet_charge_current_ma() == ma;
+}
+
 // ============================================================================
 //  Дисплей ST7789
 // ============================================================================

@@ -21,7 +21,7 @@ BLE включается автоматически при загрузке и �
 | Команда | Ответ | Состояние |
 | --- | --- | --- |
 | `{"id":1,"cmd":"ping"}` | `{"fw":"1.0.0-fast","batt":87,"ps":false,"id":1,"ok":true}` | работает |
-| `{"id":2,"cmd":"brightness","v":120}` | `{"id":2,"ok":true}` | работает (20…255) |
+| `{"id":2,"cmd":"brightness","v":120}` | `{"id":2,"ok":true}` | работает (20…255); во время фонарика `ok:false, err:"flashlight"` |
 | `{"id":3,"cmd":"time_sync","unix":1796500000}` | `{"id":3,"ok":true}` | работает |
 | `{"id":4,"cmd":"bt","on":true\|false}` | `{"id":4,"ok":true}` | работает |
 | `{"cmd":"media_state","title":"…","artist":"…","playing":true,"vol":40,"vol_max":100}` | `{"ok":true}` | работает (плеер) |
