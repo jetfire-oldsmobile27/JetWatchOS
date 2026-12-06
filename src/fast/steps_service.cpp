@@ -26,6 +26,8 @@ static bool s_sw_armed = true;
 static bool s_sw_init;
 static uint32_t s_sw_last_ms, s_sw_last_step;
 static float s_sw_g, s_sw_prev;
+static float s_sw_interval = 500;   // EMA интервала шагов, мс
+static uint32_t s_sw_refr = 300;    // адаптивный рефрактерный период, мс
 
 #define STEP_GOAL 10000
 #define HIST_DAYS 7
@@ -244,21 +246,32 @@ void steps_sw_tick() {
     s_sw_g = m;
     s_sw_prev = 0;
     s_sw_armed = true;
+    s_sw_interval = 500;
+    s_sw_refr = 300;
     return;
   }
   const float d = m - s_sw_g;
-  // Медленно следим за гравитацией; шаг — передний фронт импульса > 0.055 g.
+  // Медленно следим за гравитацией; шаг — передний фронт импульса.
   s_sw_g += d * 0.02f;
   const float TH = 0.070f;
-  // Один шаг — полный цикл: передний фронт вверх, затем возврат вниз.
-  if (!s_sw_armed && d < -0.020f) s_sw_armed = true;
-  if (s_sw_armed && d > TH && s_sw_prev <= TH && now - s_sw_last_step > 400) {
-    s_sw_last_step = now;
-    s_sw_armed = false;
-    s_event_ms = now;
-    ++s_today;
-    JET_LOG("steps: sw +1 (d=%.3f today=%lu)\n", d, (unsigned long)s_today);
-    if (s_today - s_written >= 20 || now - s_last_save > 60000) save_state();
+  // Полный цикл: передний фронт вверх, затем возврат вниз (мягкий порог).
+  if (!s_sw_armed && d < -0.015f) s_sw_armed = true;
+  if (s_sw_armed && d > TH && s_sw_prev <= TH) {
+    const uint32_t dt_ms = now - s_sw_last_step;
+    if (dt_ms > s_sw_refr) {
+      s_sw_last_step = now;
+      s_sw_armed = false;
+      s_event_ms = now;
+      ++s_today;
+      // Адаптация каденса: бег даёт короткие интервалы → короткий рефрактер.
+      s_sw_interval += (dt_ms - s_sw_interval) * 0.3f;
+      float refr = s_sw_interval * 0.55f;
+      if (refr < 170) refr = 170;
+      if (refr > 700) refr = 700;
+      s_sw_refr = (uint32_t)refr;
+      JET_LOG("steps: sw +1 (d=%.3f int=%.0fms today=%lu)\n", d, s_sw_interval, (unsigned long)s_today);
+      if (s_today - s_written >= 20 || now - s_last_save > 60000) save_state();
+    }
   }
   s_sw_prev = d;
 }
@@ -337,6 +350,8 @@ void steps_sw_enabled(bool on) {
   s_sw_init = false;
   s_sw_armed = true;
   s_sw_prev = 0;
+  s_sw_interval = 500;
+  s_sw_refr = 300;
   JET_LOG("steps: software %s\n", on ? "on" : "off");
 }
 
