@@ -198,7 +198,7 @@ object WatchHub {
                                 ), timeoutMs = 2_000)
                                 AppLog.i("MEDIA", "sent ok=${r?.optBoolean("ok")}")
                                 runCatching { sendAlbumArt(ms.title, ms.artist) }
-                                    .onFailure { AppLog.w("MEDIA", "art send failed", it) }
+                                    .onFailure { AppLog.w("MEDIA", "art send failed " + it) }
                             }
                         } else {
                             lastMediaAt = System.currentTimeMillis()
