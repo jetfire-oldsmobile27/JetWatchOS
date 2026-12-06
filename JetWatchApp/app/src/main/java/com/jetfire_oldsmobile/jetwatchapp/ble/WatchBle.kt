@@ -142,6 +142,14 @@ class WatchBle(private val ctx: Context) {
     }
 
     /** Sends a command and waits for the reply with the same id. Returns null if not connected / timeout. */
+    /** Отправка без ожидания ответа; нужна для больших потоков art_data. */
+    suspend fun sendNoReply(cmd: String, extras: Map<String, Any?> = emptyMap()): Boolean {
+        if (_conn.value != Conn.Ready) return false
+        val o = JSONObject().put("id", nextId.getAndIncrement()).put("cmd", cmd).put("noreply", true)
+        extras.forEach { (k, v) -> if (v != null) o.put(k, v) }
+        return send(o.toString(), noResponse = true)
+    }
+
     suspend fun request(cmd: String, extras: Map<String, Any?> = emptyMap(), timeoutMs: Long = 8_000): JSONObject? {
         if (_conn.value != Conn.Ready) return null
         val id = nextId.getAndIncrement()
@@ -162,7 +170,7 @@ class WatchBle(private val ctx: Context) {
         return r
     }
 
-    private suspend fun send(line: String): Boolean = writeMutex.withLock {
+    private suspend fun send(line: String, noResponse: Boolean = false): Boolean = writeMutex.withLock {
         val g = gatt ?: return@withLock false
         val c = rx ?: return@withLock false
         val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
@@ -170,24 +178,28 @@ class WatchBle(private val ctx: Context) {
         var off = 0
         while (off < bytes.size) {
             val part = bytes.copyOfRange(off, minOf(off + chunk, bytes.size))
-            val d = CompletableDeferred<Boolean>()
-            writeDone = d
-            if (!writeChar(g, c, part)) return@withLock false
-            if (withTimeoutOrNull(3_000) { d.await() } != true) return@withLock false
+            val d = if (!noResponse) CompletableDeferred<Boolean>() else null
+            if (d != null) writeDone = d
+            if (!writeChar(g, c, part, noResponse)) return@withLock false
+            if (d != null && withTimeoutOrNull(3_000) { d.await() } != true) return@withLock false
             off += part.size
         }
         true
     }
 
     @Suppress("DEPRECATION")
-    private fun writeChar(g: BluetoothGatt, c: BluetoothGattCharacteristic, data: ByteArray): Boolean =
-        if (Build.VERSION.SDK_INT >= 33) {
-            g.writeCharacteristic(c, data, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
+    private fun writeChar(g: BluetoothGatt, c: BluetoothGattCharacteristic, data: ByteArray,
+                        noResponse: Boolean = false): Boolean {
+        val type = if (noResponse) BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                   else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        return if (Build.VERSION.SDK_INT >= 33) {
+            g.writeCharacteristic(c, data, type) == BluetoothStatusCodes.SUCCESS
         } else {
-            c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            c.writeType = type
             c.value = data
             g.writeCharacteristic(c)
         }
+    }
 
     private fun onData(bytes: ByteArray) {
         synchronized(inBuf) {
@@ -227,7 +239,7 @@ class WatchBle(private val ctx: Context) {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             AppLog.i("BLE", "state=$newState status=$status")
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                if (!g.requestMtu(247)) g.discoverServices()
+                if (!g.requestMtu(517)) g.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 if (g === gatt) { closeGatt() } else runCatching { g.close() }
                 // автопереподключение через 3 c, если сервис ещё работает
