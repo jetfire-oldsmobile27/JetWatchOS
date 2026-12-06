@@ -326,11 +326,18 @@ void jd_power(bool on) {
   if (on == disp_on) return;
   disp_on = on;
   if (on) {
+    // пробуждение: вернуть полную частоту для 60 FPS
+    setCpuFrequencyMhz(240);
     cmd(0x29);
     backlight(disp_level);
+    JET_LOG("disp: on, cpu %d MHz\n", (int)getCpuFrequencyMhz());
   } else {
     backlight(0);
     cmd(0x28);
+    // простой: экран погашен — сбрасываем частоту ядра, чтобы снизить потребление.
+    // BLE/touch продолжают работать на 80 МГц.
+    setCpuFrequencyMhz(80);
+    JET_LOG("disp: off, cpu %d MHz\n", (int)getCpuFrequencyMhz());
   }
 }
 
