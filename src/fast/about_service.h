@@ -20,6 +20,7 @@ struct AboutData {
 void about_begin();
 void about_tick();           // из loop(), когда экран открыт
 void about_set_active(bool on);
+void about_cpu_poll();
 const AboutData &about_data();
 uint32_t about_version();        // медленные данные (4 Гц)
 uint32_t about_motion_version(); // акселерометр (20 Гц)

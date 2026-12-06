@@ -260,18 +260,21 @@ static void frame_cb(void *) {
   if (woken) portYIELD_FROM_ISR();
 }
 
+static uint32_t stat_ticks;
 static uint32_t stat_at, stat_frames, stat_max_us, stat_sum_us, stat_draw_us, stat_flush_us, stat_px, stat_bands;
 
 static void frame_task_body(void *) {
   ulTaskNotifyTake(pdTRUE, 0);
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    stat_ticks++;
     const uint32_t t0 = jet_us();
     jet_finger_update();
     if (m_update) m_update(1.0f / 60.0f);
     if (!jet_has_damage()) {
       if (jet_ms() - stat_at > 5000) {
         stat_at = jet_ms();
+        JET_LOG("ticks: %lu/5s\n", (unsigned long)stat_ticks);
         if (stat_frames) {
           JET_LOG("frames: %lu/5s, avg %.2f ms (draw %.2f, flush %.2f), max %.2f, px/frame %lu, bands %.1f\n",
                   (unsigned long)stat_frames, stat_sum_us / 1000.0f / stat_frames,
@@ -279,7 +282,7 @@ static void frame_task_body(void *) {
                   stat_max_us / 1000.0f, (unsigned long)(stat_px / stat_frames),
                   (float)stat_bands / stat_frames);
         }
-        stat_frames = stat_sum_us = stat_max_us = stat_draw_us = stat_flush_us = stat_px = stat_bands = 0;
+        stat_frames = stat_sum_us = stat_max_us = stat_draw_us = stat_flush_us = stat_px = stat_bands = stat_ticks = 0;
       }
       continue;
     }
@@ -312,12 +315,13 @@ static void frame_task_body(void *) {
     reset_damage();
     if (jet_ms() - stat_at > 5000) {
       stat_at = jet_ms();
+      JET_LOG("ticks: %lu/5s\n", (unsigned long)stat_ticks);
       JET_LOG("frames: %lu/5s, avg %.2f ms (draw %.2f, flush %.2f), max %.2f, px/frame %lu, bands %.1f\n",
               (unsigned long)stat_frames, stat_sum_us / 1000.0f / stat_frames,
               stat_draw_us / 1000.0f / stat_frames, stat_flush_us / 1000.0f / stat_frames,
               stat_max_us / 1000.0f, (unsigned long)(stat_px / stat_frames),
               (float)stat_bands / stat_frames);
-      stat_frames = stat_sum_us = stat_max_us = stat_draw_us = stat_flush_us = stat_px = stat_bands = 0;
+      stat_frames = stat_sum_us = stat_max_us = stat_draw_us = stat_flush_us = stat_px = stat_bands = stat_ticks = 0;
     }
   }
 }

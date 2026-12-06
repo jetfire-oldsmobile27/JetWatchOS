@@ -2868,6 +2868,11 @@ static void serial_cmd() {
         jet_damage_all();
         JET_LOG("force_full %d\n", force_full);
         break;
+      case 'q':
+        force_full = false;
+        jet_damage_all();
+        JET_LOG("force_full 0\n");
+        break;
       case 'S': {
         jet_hold = true;
         Serial.setTxTimeoutMs(5000);  // снимку нужен полный буфер, не теряем байты
@@ -2909,6 +2914,18 @@ void loop() {
   }
   steps_tick();
   about_tick();
+  static uint32_t sys_at = 0;
+  if (millis() - sys_at >= 5000) {
+    sys_at = millis();
+    about_cpu_poll();
+    const AboutData &d = about_data();
+    JET_LOG("sys: heap=%u min=%u ps=%u pmin=%u cpu0=%.1f cpu1=%.1f\n",
+            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+            (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
+            d.load0, d.load1);
+  }
   alarm_tick();
   ble_service_tick();
   ble_service_poll();

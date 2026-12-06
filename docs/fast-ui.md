@@ -182,8 +182,9 @@ pio device monitor   # раз в 5 с строка frames: ..., avg ..., draw ..
 | `!g` | фонарик |
 | `!h` | «Об устройстве» → батарея |
 
-Каждые 5 секунд в порт пишется строка статистики:
-`frames: N/5s, avg X ms (draw Y, flush Z), max M, px/frame P, bands B`.
+Каждые 5 секунд в порт пишутся строки телеметрии:
+`ticks: N/5s` (частота кадрового планировщика), `frames: N/5s, avg X ms (draw Y, flush Z), max M, px/frame P, bands B`
+и `sys: heap=... min=... ps=... pmin=... cpu0=... cpu1=...`.
 
 > Скрипт `scripts/post_upload_time_sync.py` после прошивки шлёт в порт строку
 > `TS ...`; команды с префиксом `!` на неё не реагируют.  Для боевой прошивки

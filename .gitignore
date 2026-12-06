@@ -8,3 +8,4 @@ HaloWatch/
 # reference projects
 PopkaStudio/
 .pio-core/
+tests/logs/

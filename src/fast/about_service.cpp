@@ -70,6 +70,8 @@ void about_begin() {
   about_tick();
 }
 
+void about_cpu_poll() { sample_cpu(); }
+
 void about_set_active(bool on) {
   s_active = on;
 }
