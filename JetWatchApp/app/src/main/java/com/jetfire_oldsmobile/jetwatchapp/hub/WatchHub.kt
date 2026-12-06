@@ -84,13 +84,15 @@ object WatchHub {
         ble = WatchBle(app)
         hc = HealthConnectManager(app)
         media = MediaController(app)
-        ble.onCommand = { cmd, _ ->
+        ble.onCommand = { cmd, extra ->
             when (cmd) {
                 "media_next"       -> { media.next();       true }
                 "media_prev"       -> { media.prev();   true }
                 "media_play_pause" -> { media.togglePlayPause();  true }
                 "media_vol_up"     -> { media.volumeUp();      true }
                 "media_vol_down"   -> { media.volumeDown();    true }
+                "media_vol_set"    -> { media.setVolumePercent(extra.optInt("vol", 50)); true }
+                "media_seek"       -> { media.seekTo(extra.optLong("pos", 0L)); true }
                 else -> false
             }
         }
@@ -121,7 +123,7 @@ object WatchHub {
         _state.update { it.copy(serviceRunning = false) }
     }
 
-    /** Обложка: 64×64 RGB565, кусками по 128 байт (8 КБ на трек). */
+    /** Обложка: 64×64 RGB565, кусками по 320 байт (меньше round-trip'ов). */
     private suspend fun sendAlbumArt(title: String, artist: String) {
         val bmp = runCatching { media.albumArt() }.getOrNull()
         val key = "$title|$artist|${bmp?.generationId ?: 0}"
@@ -147,7 +149,7 @@ object WatchHub {
         if (ble.request("art_begin", mapOf("w" to 64, "h" to 64), timeoutMs = 3_000) == null) return
         var off = 0
         while (off < bytes.size) {
-            val n = minOf(128, bytes.size - off)
+            val n = minOf(320, bytes.size - off)
             val b64 = Base64.encodeToString(bytes.copyOfRange(off, off + n), Base64.NO_WRAP)
             if (ble.request("art_data", mapOf("off" to off, "data" to b64), timeoutMs = 3_000) == null) return
             off += n
@@ -180,7 +182,7 @@ object WatchHub {
 
                 // media_state: независимо от sync, каждые 3 с, только при изменении
                 if (ble.conn.value == WatchBle.Conn.Ready &&
-                    System.currentTimeMillis() - lastMediaAt > 3_000) {
+                    System.currentTimeMillis() - lastMediaAt > 1_000) {
                     val ms = runCatching { media.snapshot() }.getOrNull()
                     if (ms != null) {
                         val key = "${ms.title}|${ms.artist}|${ms.playing}|${ms.vol}|${ms.volMax}"
@@ -195,6 +197,8 @@ object WatchHub {
                                     "playing" to ms.playing,
                                     "vol"     to ms.vol,
                                     "vol_max" to ms.volMax,
+                                    "pos"     to ms.position,
+                                    "dur"     to ms.duration,
                                 ), timeoutMs = 2_000)
                                 AppLog.i("MEDIA", "sent ok=${r?.optBoolean("ok")}")
                                 runCatching { sendAlbumArt(ms.title, ms.artist) }
@@ -210,7 +214,7 @@ object WatchHub {
             } catch (e: Exception) {
                 AppLog.e("HUB", "loop error", e)
             }
-            delay(if (ble.conn.value == WatchBle.Conn.Ready) 3_000 else 30_000)
+            delay(if (ble.conn.value == WatchBle.Conn.Ready) 1_000 else 30_000)
         }
     }
 
@@ -436,6 +440,8 @@ object WatchHub {
             "media_play_pause"  -> media.togglePlayPause()
             "media_vol_up"      -> media.volumeUp()
             "media_vol_down"    -> media.volumeDown()
+            "media_vol_set"     -> media.setVolumePercent(ev.optInt("vol", 50))
+            "media_seek"        -> media.seekTo(ev.optLong("pos", 0L))
         }
     }
 

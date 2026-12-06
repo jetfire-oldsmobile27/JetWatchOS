@@ -655,15 +655,22 @@ static bool pl_remote;                 // играет телефон, мета�
 static char pl_rtitle[64];
 static char pl_rartist[64];
 static int pl_vol_sent = 60;
+static float pl_len;
+static bool pl_seek_drag, pl_seek_guard, pl_vol_drag;
+static float pl_seek_frac;
+static uint32_t pl_seek_touch_at;
 
-static void ui_media_state(const char *title, const char *artist, bool playing, int vol, int vol_max) {
+static void ui_media_state(const char *title, const char *artist, bool playing, int vol, int vol_max, int pos_ms, int dur_ms) {
   const char *t = title ? title : "";
   const char *ar = artist ? artist : "";
-  if (strcmp(pl_rtitle, t)) {
+  const bool new_track = strcmp(pl_rtitle, t) != 0;
+  if (new_track) {
     pl_marq = 0;
     pl_marq_wait = 1.5f;
     pl_marq_track = -1;
+    pl_pos = pos_ms > 0 ? pos_ms / 1000.0f : 0;
   }
+  if (dur_ms > 0) pl_len = dur_ms / 1000.0f;
   strlcpy(pl_rtitle, t, sizeof(pl_rtitle));
   strlcpy(pl_rartist, ar, sizeof(pl_rartist));
   pl_remote = true;
@@ -1206,11 +1213,11 @@ static void icon_next(float cx, float cy, float s, uint32_t c, float a) {
   jet_triangle(cx - s * 0.4f, cy - s * 0.45f, cx - s * 0.4f, cy + s * 0.45f, cx + s * 0.26f, cy, c, a);
 }
 static void icon_volume(float cx, float cy, uint32_t c, float a) {
-  jet_rrect(cx - 9, cy - 4, cx - 3, cy + 4, 1.2f, c, a);
-  jet_triangle(cx - 3, cy - 7, cx - 3, cy + 7, cx + 6, cy + 3, c, a);
-  jet_triangle(cx - 3, cy - 7, cx + 6, cy - 3, cx + 6, cy + 3, c, a);
-  jet_arc(cx + 2, cy, 9, 1.1f, -0.9f, 0.9f, c, a);
-  jet_arc(cx + 2, cy, 13, 1.1f, -0.75f, 0.75f, c, a);
+  // корпус + конус динамика
+  jet_rrect(cx - 10, cy - 3.5f, cx - 5, cy + 3.5f, 1.2f, c, a);
+  jet_triangle(cx - 5, cy - 7, cx - 5, cy + 7, cx + 3, cy, c, a);
+  jet_arc(cx + 3, cy, 8, 1.2f, -0.9f, 0.9f, c, a);
+  jet_arc(cx + 3, cy, 12, 1.2f, -0.75f, 0.75f, c, a);
 }
 static void icon_heart(float cx, float cy, float s, uint32_t c, float a) {
   jet_circle(cx - s * 0.32f, cy - s * 0.2f, s * 0.42f, c, a);
@@ -1235,7 +1242,7 @@ static void draw_player_button(float dy, float a, float bx) {
   // кольцо прогресса: дорожка — быстрым кольцом, дуга — короткими отрезками
   const float RR = art ? 40 : 42;
   jet_ring(cx, cy, RR, 3, 0, 0, PL_TRACK, a);
-  const float frac = pl_remote ? 0 : jet_clamp01(PL_TRACKS[pl_track].len > 0 ? pl_pos / PL_TRACKS[pl_track].len : 0);
+  const float frac = jet_clamp01(pl_len > 0 ? pl_pos / pl_len : 0);
   if (frac > 0.0005f) {
     const float a1 = frac * 6.2831853f;
     int n = (int)(a1 * RR / 2.0f);
@@ -1289,12 +1296,23 @@ static void draw_detail_music(float a, float dy) {
   }
   draw_player_button(dy, a, bx);
 
-  if (!pl_vol_open && !pl_remote) {
+  if (!pl_vol_open) {
     char el[8], tot[8];
     fmt_time(el, sizeof(el), pl_pos);
-    fmt_time(tot, sizeof(tot), PL_TRACKS[pl_track].len);
+    fmt_time(tot, sizeof(tot), pl_len > 0 ? pl_len : PL_TRACKS[pl_track].len);
     jet_text(jet_font_12, el, bx - 38, 156 + dy, C_TEXT3, a, 1, 0);
     jet_text(jet_font_12, tot, bx + 38, 156 + dy, C_TEXT3, a, 1, 0);
+  }
+
+  // тонкая полоса прогресса над кнопками переключения треков
+  {
+    const float plen = pl_len > 0 ? pl_len : PL_TRACKS[pl_track].len;
+    const float f = jet_clamp01(plen > 0 ? pl_pos / plen : 0);
+    const float by = 166 + dy;
+    const float th = pl_seek_drag ? 9.0f : 3.0f;
+    jet_rrect(24, by - th * 0.5f, 216, by + th * 0.5f, th * 0.5f, 0x2B2634, a);
+    jet_rrect(24, by - th * 0.5f, 24 + 192 * f, by + th * 0.5f, th * 0.5f, PL_PRIMARY, a);
+    if (pl_seek_drag) jet_circle(24 + 192 * f, by, 6, 0xFFFFFF, a);
   }
 
   // громкость — в правом верхнем углу; лайк убран
@@ -1307,16 +1325,27 @@ static void draw_detail_music(float a, float dy) {
   jet_circle(156, 208 + dy, 30, PL_SMALL, a);
   icon_next(156, 208 + dy, 26, C_TEXT, a);
 
-  // громкость
+  // отдельная карточка громкости
   if (pl_vol_open) {
-    jet_rrect(28, 150 + dy, 212, 192 + dy, 14, 0x1E1A26, a);
-    char v[40];
-    snprintf(v, sizeof(v), "Громкость %d%%", pl_vol);
-    jet_text(jet_font_12, v, 120, 160 + dy, C_TEXT2, a, 1, 0x1E1A26);
-    jet_rrect(48, 176 + dy, 192, 180 + dy, 2, 0x3A3446, a);
-    const float kx = 48 + (pl_vol / 100.0f) * 144;
-    jet_rrect(48, 176 + dy, kx, 180 + dy, 2, PL_PRIMARY, a);
-    jet_circle(kx, 178 + dy, 5.5f, PL_PRIMARY, a);
+    jet_rrect(12, 36 + dy, 228, 232 + dy, 22, 0x17131F, a);
+    jet_text(jet_font_16, "Громкость", 104, 48 + dy, C_TEXT, a, 1, 0x17131F);
+    char v[20];
+    snprintf(v, sizeof(v), "%d%%", pl_vol);
+    text_mid(jet_font_40, v, 88, 112 + dy, C_TEXT, a);
+    // большие кнопки − / +
+    jet_circle(52, 164 + dy, 26, 0x2A2433, a);
+    jet_line(42, 164 + dy, 62, 164 + dy, 3.0f, C_TEXT, a);
+    jet_circle(52, 208 + dy, 26, 0x2A2433, a);
+    jet_line(42, 208 + dy, 62, 208 + dy, 3.0f, C_TEXT, a);
+    jet_line(52, 198 + dy, 52, 218 + dy, 3.0f, C_TEXT, a);
+    // вертикальный ползунок
+    jet_rrect(184, 70 + dy, 192, 212 + dy, 4, 0x3A3446, a);
+    const float ky = 70 + (1.0f - pl_vol / 100.0f) * 142;
+    jet_rrect(184, ky + dy, 192, 212 + dy, 4, PL_PRIMARY, a);
+    jet_circle(188, ky + dy, 9, 0xFFFFFF, a);
+    jet_circle(212, 50 + dy, 15, 0x2A2433, a);
+    jet_line(207, 45 + dy, 217, 55 + dy, 1.6f, C_TEXT2, a);
+    jet_line(217, 45 + dy, 207, 55 + dy, 1.6f, C_TEXT2, a);
   }
 }
 
@@ -2007,6 +2036,7 @@ static int list_hit(float y) {
 
 static void pl_goto(int i) {
   pl_track = (i % PL_N + PL_N) % PL_N;
+  pl_len = PL_TRACKS[pl_track].len;
   pl_pos = 0;
   pl_last_sec = -1;
   pl_marq = 0;
@@ -2039,6 +2069,7 @@ static void open_app(int i, int origin = SC_LIST, int enter_dir = 0) {
   if (i == APP_IR) { ir_app_enter(); detail_app = APP_IR; go(SC_DETAIL); return; }
   if (i == APP_MUSIC) {
     music_play = true;
+    if (pl_len <= 0.1f) pl_len = PL_TRACKS[pl_track].len;
     pl_marq_track = -1;
     pl_last_sec = -1;
   }
@@ -2597,27 +2628,25 @@ static void detail_update(float dt) {
   }
   if (detail_app == APP_IR) { ir_app_update(dt); }
   if (detail_app == APP_MUSIC) {
-    if (!pl_remote) {
-      const PlTrack &tr = PL_TRACKS[pl_track];
-      if (music_play) {
-        pl_pos += dt;
-        if (pl_pos >= tr.len) {
+    float plen = pl_remote ? pl_len : PL_TRACKS[pl_track].len;
+    if (plen <= 0.1f) plen = PL_TRACKS[pl_track].len;
+    if (music_play) {
+      pl_pos += dt;
+      if (pl_pos >= plen) {
+        if (!pl_remote) {
           pl_goto(pl_track + 1);
           music_play = true;
           jet_damage_all();
+        } else {
+          pl_pos = plen;
         }
       }
-    }
-    if (music_play) {
-      pl_wave += dt * 0.2094f;  // 36° за 3 с
-      // кнопка с волной и кольцо — самая заметная часть, но всего ~108x108
+      pl_wave += dt * 0.2094f;
       jet_damage(70, 56, 220, 152);
-      if (!pl_remote) {
-        const int sec = (int)pl_pos;
-        if (sec != pl_last_sec) {
-          pl_last_sec = sec;
-          jet_damage(54, 148, 210, 170);
-        }
+      const int sec = (int)pl_pos;
+      if (sec != pl_last_sec) {
+        pl_last_sec = sec;
+        jet_damage(54, 148, 220, 182);
       }
     }
     // бегущая строка названия
@@ -2635,38 +2664,43 @@ static void detail_update(float dt) {
         if (pl_marq > tw + 40) pl_marq = 0, pl_marq_wait = 1.5f;
       }
     }
-    // громкость: тянем ползунок, пока открыт; сама закрывается через 5 с
-    if (pl_vol_open && jet_finger.down && jet_finger.y > 150 && jet_finger.y < 194 &&
-        jet_finger.x > 28 && jet_finger.x < 212) {
-      if ((int)pl_vol_at == 0) pl_vol_at = jet_ms();
-      pl_vol_at = jet_ms();
-      float v = (jet_finger.x - 48) / 144.0f;
-      v = jet_clamp01(v);
-      const uint8_t nv = (uint8_t)(v * 100.0f + 0.5f);
-      if (nv != pl_vol) {
-        static int vol_tick = -1;
-        const int vi = (int)nv / 10;
-        if (vi != vol_tick) {
-          vol_tick = vi;
-          haptics_tick();
-        }
-        if (pl_remote) {
-          if ((int)nv >= pl_vol_sent + 4) {
-            ble_media_send("media_vol_up");
-            pl_vol_sent = nv;
-          } else if ((int)nv <= pl_vol_sent - 4) {
-            ble_media_send("media_vol_down");
-            pl_vol_sent = nv;
-          }
-        }
-        pl_vol = nv;
-        jet_damage(24, 146, 216, 196);
-      }
+    // Перемотка: полоска утолщается, запрос уходит только при отпускании.
+    const bool seek_zone = !pl_vol_open && jet_finger.y > 156 && jet_finger.y < 176 &&
+                           jet_finger.x > 20 && jet_finger.x < 220;
+    if (!pl_seek_drag && jet_finger.pressed && seek_zone) pl_seek_drag = true;
+    if (pl_seek_drag && (jet_finger.down || jet_finger.pressed)) {
+      pl_seek_frac = jet_clamp01((jet_finger.x - 24) / 192.0f);
+      jet_damage(16, 154, 224, 182);
     }
-    if (pl_vol_open && pl_vol_at && jet_ms() - pl_vol_at > 5000) {
-      pl_vol_open = false;
-      pl_vol_at = 0;
-      jet_damage(20, 146, 220, 198);
+    if (pl_seek_drag && jet_finger.released) {
+      pl_seek_drag = false;
+      pl_seek_guard = jet_finger.tap;
+      pl_pos = pl_seek_frac * plen;
+      pl_last_sec = (int)pl_pos;
+      if (pl_remote) ble_media_send_seek((int)(pl_pos * 1000.0f));
+      haptics_tick();
+      jet_damage(16, 148, 224, 182);
+    }
+    // Карточка громкости: вертикальный ползунок, запрос только при отпускании.
+    if (pl_vol_open) {
+      if (!pl_vol_drag && jet_finger.pressed && jet_finger.x > 168 && jet_finger.x < 208 &&
+          jet_finger.y > 64 && jet_finger.y < 216) pl_vol_drag = true;
+      if (pl_vol_drag && (jet_finger.down || jet_finger.pressed)) {
+        pl_vol = (uint8_t)(jet_clamp01((216.0f - jet_finger.y) / 142.0f) * 100.0f + 0.5f);
+        pl_vol_at = jet_ms();
+        jet_damage(12, 36, 228, 232);
+      }
+      if (pl_vol_drag && jet_finger.released) {
+        pl_vol_drag = false;
+        if (pl_remote) ble_media_send_vol(pl_vol);
+        pl_vol_at = jet_ms();
+        jet_damage(12, 36, 228, 232);
+      }
+      if (pl_vol_at && jet_ms() - pl_vol_at > 8000) {
+        pl_vol_open = false;
+        pl_vol_drag = false;
+        jet_damage(12, 36, 228, 232);
+      }
     }
   }
 
@@ -2678,73 +2712,62 @@ static void detail_update(float dt) {
     }
     if (detail_app == APP_PHONE && x > 28 && x < 212 && y > 194 && y < 232) {
       const int st = ble_ui_state();
-      if (st == 0) {
-        bt_req = 1;
-      } else if (st == 1) {
-        bt_req = 2;
-      } else if (bt_unpair_armed) {
-        bt_req = 3;
-      } else {
-        bt_unpair_armed = true;
-        bt_sure_at = jet_ms();
-        jet_damage(24, 188, 216, 238);
-      }
+      if (st == 0) bt_req = 1;
+      else if (st == 1) bt_req = 2;
+      else if (bt_unpair_armed) bt_req = 3;
+      else { bt_unpair_armed = true; bt_sure_at = jet_ms(); jet_damage(24, 188, 216, 238); }
     }
-  if (detail_app == APP_MUSIC) {
-      const bool art = art_ready();
-      const float bx = art ? 168.0f : 120.0f;
-      const float by = art ? 102.0f : 106.0f;
-      const float dx = x - bx, dyy = y - by;
+    if (detail_app == APP_MUSIC) {
+      if (pl_seek_guard) { pl_seek_guard = false; return; }
       auto near = [&](float px, float py, float r) {
         const float ex = x - px, ey = y - py;
         return ex * ex + ey * ey < r * r;
       };
-      const bool in_panel = pl_vol_open && y > 150 && y < 194 && x > 28 && x < 212;
-      if (in_panel) {
-        // ползунок громкости: касание в полосе
-        const uint8_t nv = (uint8_t)(jet_clamp01((x - 48) / 144.0f) * 100.0f + 0.5f);
-        if (pl_remote && nv != pl_vol) {
-          ble_media_send(nv > pl_vol ? "media_vol_up" : "media_vol_down");
-        }
-        if (nv != pl_vol) haptics_tick();
-        pl_vol = nv;
-        pl_vol_at = jet_ms();
-        jet_damage(24, 146, 216, 196);
-      } else {
-        if (pl_vol_open) {  // нажали мимо — панель закрывается, жест идёт дальше
-          pl_vol_open = false;
-          pl_vol_at = 0;
-          jet_damage(20, 146, 220, 198);
-        }
-        if (dx * dx + dyy * dyy < 38 * 38) {
-          music_play = !music_play;
-          if (pl_remote) ble_media_send("media_play_pause");
-          jet_damage(68, 56, 220, 152);
-        } else if (near(84, 208, 38)) {
-          if (pl_remote) {
-            ble_media_send("media_prev");
-          } else {
-            pl_goto(pl_track - 1);
-            jet_damage_all();
-          }
-        } else if (near(156, 208, 38)) {
-          if (pl_remote) {
-            ble_media_send("media_next");
-          } else {
-            pl_goto(pl_track + 1);
-            jet_damage_all();
-          }
-        } else if (near(218, 54, 26)) {
-          pl_vol_open = true;
+      if (pl_vol_open) {
+        if (near(52, 164, 30)) {
+          pl_vol = pl_vol >= 5 ? pl_vol - 5 : 0;
           pl_vol_at = jet_ms();
-          pl_vol_sent = pl_vol;
-          jet_damage(20, 146, 220, 196);
+          if (pl_remote) ble_media_send_vol(pl_vol);
+          haptics_tick();
+          jet_damage(12, 36, 228, 232);
+        } else if (near(52, 208, 30)) {
+          pl_vol = pl_vol <= 95 ? pl_vol + 5 : 100;
+          pl_vol_at = jet_ms();
+          if (pl_remote) ble_media_send_vol(pl_vol);
+          haptics_tick();
+          jet_damage(12, 36, 228, 232);
+        } else if (near(212, 50, 18) || x < 12 || y < 36) {
+          pl_vol_open = false;
+          pl_vol_drag = false;
+          jet_damage(12, 36, 228, 232);
         }
+        return;
+      }
+      if (near(218, 54, 26)) {
+        pl_vol_open = true;
+        pl_vol_at = jet_ms();
+        pl_vol_drag = false;
+        jet_damage(12, 36, 228, 232);
+        return;
+      }
+      const bool art = art_ready();
+      const float bx = art ? 168.0f : 120.0f;
+      const float by = art ? 102.0f : 106.0f;
+      const float dx = x - bx, dyy = y - by;
+      if (dx * dx + dyy * dyy < 38 * 38) {
+        music_play = !music_play;
+        if (pl_remote) ble_media_send("media_play_pause");
+        jet_damage(68, 56, 220, 152);
+      } else if (near(84, 208, 38)) {
+        if (pl_remote) ble_media_send("media_prev");
+        else { pl_goto(pl_track - 1); jet_damage_all(); }
+      } else if (near(156, 208, 38)) {
+        if (pl_remote) ble_media_send("media_next");
+        else { pl_goto(pl_track + 1); jet_damage_all(); }
       }
     }
   }
 }
-
 static void about_update(float dt) {
   const AboutData &d = about_data();
   const bool detail = about_detail >= 0;

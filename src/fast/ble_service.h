@@ -22,9 +22,11 @@ void ble_service_poll();  // из loop(): разбор принятых стро
 void ble_debug_line(const char *json);  // прогнать строку протокола и ответить в USB-порт
 
 // Метаданные плеера от телефона (cmd media_state) и команды телефону
-typedef void (*BleMediaState)(const char *title, const char *artist, bool playing, int vol, int vol_max);
+typedef void (*BleMediaState)(const char *title, const char *artist, bool playing, int vol, int vol_max, int pos_ms, int dur_ms);
 void ble_set_media_sink(BleMediaState sink);
 void ble_media_send(const char *cmd);  // {"cmd":"media_play_pause"} и т.п.
+void ble_media_send_vol(int vol);      // абсолютная громкость 0..100
+void ble_media_send_seek(int pos_ms);  // перемотка, мс
 
 typedef void (*BleNotifySink)(const char *app, const char *title, const char *body, const char *icon);
 void ble_set_notify_sink(BleNotifySink sink);

@@ -192,14 +192,33 @@ void ble_set_timeout_sink(BleTimeoutSink sink) {
   s_timeout_sink = sink;
 }
 
+static void ble_send_raw(const char *json) {
+  if (!s_tx || s_state != BLE_UI_CONNECTED || !json) return;
+  JET_LOG("ble tx: %s\n", json);
+  s_tx->setValue((const uint8_t *)json, strlen(json));
+  s_tx->notify();
+}
+
 void ble_media_send(const char *cmd) {
-  if (!s_tx || s_state != BLE_UI_CONNECTED || !cmd) return;
-  JET_LOG("ble tx: %s\n", cmd);
+  if (!cmd) return;
   char out[80];
   const int n = snprintf(out, sizeof(out), "{\"cmd\":\"%s\"}\n", cmd);
-  if (n <= 0 || n >= (int)sizeof(out)) return;
-  s_tx->setValue((const uint8_t *)out, n);
-  s_tx->notify();
+  if (n > 0 && n < (int)sizeof(out)) ble_send_raw(out);
+}
+
+void ble_media_send_vol(int vol) {
+  char out[64];
+  if (vol < 0) vol = 0;
+  if (vol > 100) vol = 100;
+  snprintf(out, sizeof(out), "{\"cmd\":\"media_vol_set\",\"vol\":%d}\n", vol);
+  ble_send_raw(out);
+}
+
+void ble_media_send_seek(int pos_ms) {
+  char out[64];
+  if (pos_ms < 0) pos_ms = 0;
+  snprintf(out, sizeof(out), "{\"cmd\":\"media_seek\",\"pos\":%d}\n", pos_ms);
+  ble_send_raw(out);
 }
 
 void ble_service_tick() {
@@ -299,7 +318,7 @@ static void handle_line(const char *s) {
     else ble_ui_cancel();
   } else if (!strcmp(cmd, "media_state")) {
     if (s_media_sink)
-      s_media_sink(d["title"] | "", d["artist"] | "", d["playing"] | false, d["vol"] | 0, d["vol_max"] | 0);
+      s_media_sink(d["title"] | "", d["artist"] | "", d["playing"] | false, d["vol"] | 0, d["vol_max"] | 0, d["pos"] | 0, d["dur"] | 0);
     JsonDocument r;
     reply(r, id, true);
   } else if (!strcmp(cmd, "timeout")) {
@@ -318,7 +337,7 @@ static void handle_line(const char *s) {
     reply(r, id, true);
   } else if (!strcmp(cmd, "art_data")) {
     const int off = d["off"] | 0;
-    uint8_t buf[256];
+    uint8_t buf[512];
     const int n = b64_decode(d["data"] | "", buf, sizeof(buf));
     if (!art_data(off, buf, n)) {
       JsonDocument r;

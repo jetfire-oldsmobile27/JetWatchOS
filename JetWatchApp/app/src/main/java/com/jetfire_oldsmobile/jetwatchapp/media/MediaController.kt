@@ -16,6 +16,8 @@ data class MediaState(
     val playing: Boolean = false,
     val vol: Int = 0,
     val volMax: Int = 0,
+    val position: Long = 0,
+    val duration: Long = 0,
 )
 
 class MediaController(private val ctx: Context) {
@@ -56,6 +58,17 @@ class MediaController(private val ctx: Context) {
         am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
     }
 
+    fun setVolumePercent(percent: Int) {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val v = (percent.coerceIn(0, 100) * max / 100.0).toInt().coerceIn(0, max)
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0)
+    }
+
+    fun seekTo(positionMs: Long) {
+        current()?.transportControls?.seekTo(positionMs.coerceAtLeast(0))
+    }
+
     fun albumArt(): Bitmap? {
         val md = current()?.metadata ?: return null
         return md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
@@ -71,8 +84,10 @@ class MediaController(private val ctx: Context) {
             title   = md?.getString(MediaMetadata.METADATA_KEY_TITLE)  ?: "",
             artist  = md?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "",
             playing = state == PlaybackState.STATE_PLAYING,
-            vol     = am.getStreamVolume(AudioManager.STREAM_MUSIC),
-            volMax  = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC),
+            vol      = am.getStreamVolume(AudioManager.STREAM_MUSIC),
+            volMax   = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC),
+            position = c?.playbackState?.position ?: 0L,
+            duration = md?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L,
         )
     }
 }
