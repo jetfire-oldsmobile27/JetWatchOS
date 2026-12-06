@@ -128,9 +128,11 @@ bool steps_begin() {
   dc.device_address = addr;
   dc.scl_speed_hz = 1000000;
   if (i2c_master_bus_add_device(bus, &dc, &s_dev) != ESP_OK) return false;
-  // ВАЖНО: без программного сброса. Софт-ресет запускает в BMA423 чтение NVM,
-  // во время которого все записи (включая 6 КБ feature-config) отбрасываются.
-  // Старая прошивка полагалась на состояние после включения питания.
+  // Принудительная «холодная» перезагрузка конфига: софт-ресет сбрасывает
+  // INTERNAL_STAT, а 200 мс хватает на чтение NVM (иначе записи отбрасываются).
+  uint8_t rst = 0xB6;
+  bma_io(addr, 0x7E, &rst, 1, true, true);
+  delay(200);
   if (!s_bma.begin(bma_io, bma_hal)) {
     JET_LOG("steps: BMA423 init failed\n");
     return false;
@@ -247,10 +249,10 @@ void steps_sw_tick() {
   const float d = m - s_sw_g;
   // Медленно следим за гравитацией; шаг — передний фронт импульса > 0.055 g.
   s_sw_g += d * 0.02f;
-  const float TH = 0.085f;
+  const float TH = 0.100f;
   // Один шаг — полный цикл: передний фронт вверх, затем возврат вниз.
-  if (!s_sw_armed && d < -0.030f) s_sw_armed = true;
-  if (s_sw_armed && d > TH && s_sw_prev <= TH && now - s_sw_last_step > 400) {
+  if (!s_sw_armed && d < -0.040f) s_sw_armed = true;
+  if (s_sw_armed && d > TH && s_sw_prev <= TH && now - s_sw_last_step > 450) {
     s_sw_last_step = now;
     s_sw_armed = false;
     s_event_ms = now;
