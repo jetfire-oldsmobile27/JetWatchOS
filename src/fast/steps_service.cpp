@@ -126,7 +126,7 @@ bool steps_begin() {
   i2c_device_config_t dc = {};
   dc.dev_addr_length = I2C_ADDR_BIT_LEN_7;
   dc.device_address = addr;
-  dc.scl_speed_hz = 400000;
+  dc.scl_speed_hz = 1000000;
   if (i2c_master_bus_add_device(bus, &dc, &s_dev) != ESP_OK) return false;
   // ВАЖНО: без программного сброса. Софт-ресет запускает в BMA423 чтение NVM,
   // во время которого все записи (включая 6 КБ feature-config) отбрасываются.
@@ -198,9 +198,11 @@ void steps_tick() {
   // Шагомер отдаёт событие по достижении watermark; читаем IRQ-статус.
   const uint16_t irq = s_bma.readIrqStatus();
   const bool ped = s_bma.isPedometer();
-  if (ped) {
-    s_event_ms = now;
-    JET_LOG("steps: irq pedometer status=0x%04X\n", irq);
+  if (irq) {
+    // Любой feature-ивент: шаг, активность, наклон, пробуждение, движение
+    JET_LOG("steps: irq status=0x%04X (step=%d act=%d tilt=%d any=%d)\n", irq,
+            (irq & 0x02) ? 1 : 0, (irq & 0x04) ? 1 : 0, (irq & 0x08) ? 1 : 0, (irq & 0x40) ? 1 : 0);
+    if (ped) s_event_ms = now;
   }
   const uint32_t raw = s_bma.getPedometerCounter();
   uint32_t delta = raw - s_raw_last;
@@ -245,10 +247,10 @@ void steps_sw_tick() {
   const float d = m - s_sw_g;
   // Медленно следим за гравитацией; шаг — передний фронт импульса > 0.055 g.
   s_sw_g += d * 0.02f;
-  const float TH = 0.060f;
+  const float TH = 0.085f;
   // Один шаг — полный цикл: передний фронт вверх, затем возврат вниз.
-  if (!s_sw_armed && d < -0.020f) s_sw_armed = true;
-  if (s_sw_armed && d > TH && s_sw_prev <= TH && now - s_sw_last_step > 280) {
+  if (!s_sw_armed && d < -0.030f) s_sw_armed = true;
+  if (s_sw_armed && d > TH && s_sw_prev <= TH && now - s_sw_last_step > 400) {
     s_sw_last_step = now;
     s_sw_armed = false;
     s_event_ms = now;
@@ -342,4 +344,27 @@ bool steps_sw_is_enabled() {
 
 uint32_t steps_event_ms() {
   return s_event_ms;
+}
+
+void steps_dump() {
+  if (!s_dev) return;
+  const uint8_t addr = 0;  // используется для адреса окна ниже
+  uint8_t fc[64] = {};
+  bma_feat_select0(addr);
+  const bool fcr = bma_io(addr, 0x5E, fc, 64, true, false);
+  uint8_t imap[3] = {}, io = 0, init = 0, pconf = 0, pctrl = 0;
+  const uint8_t r56 = 0x56;
+  bma_io(addr, 0x56, imap, 3, true, false);
+  bma_io(addr, 0x53, &io, 1, true, false);
+  bma_io(addr, 0x59, &init, 1, true, false);
+  bma_io(addr, 0x7C, &pconf, 1, true, false);
+  bma_io(addr, 0x7D, &pctrl, 1, true, false);
+  JET_LOG("steps: dump fc_ok=%d fc36=%02X fc37=%02X remap=%02X/%02X\n",
+          fcr, fc[0x36], fc[0x37], fc[0x00], fc[0x01]);
+  JET_LOG("steps: dump imap=%02X/%02X/%02X io=0x%02X init=0x%02X pconf=0x%02X pctrl=0x%02X\n",
+          imap[0], imap[1], imap[2], io, init, pconf, pctrl);
+  // шаги-параметры (смещение 0x04..0x2F) коротко
+  JET_LOG("steps: dump p04..p0f=%02X %02X %02X %02X %02X %02X %02X %02X\n",
+          fc[0x04], fc[0x06], fc[0x08], fc[0x0A], fc[0x0C], fc[0x0E], fc[0x10], fc[0x12]);
+  (void)r56;
 }

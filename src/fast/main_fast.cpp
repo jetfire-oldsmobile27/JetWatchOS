@@ -3112,6 +3112,9 @@ static void serial_cmd() {
         steps_sw_enabled(sw_steps_on);
         save_ui();
         break;
+      case 'B':
+        steps_dump();
+        break;
       case 'b':
         if (ble_ui_state() == BLE_UI_OFF) ble_ui_pair();
         else ble_ui_cancel();
