@@ -1020,12 +1020,18 @@ static void draw_setting_icon(int i, float cx, float cy, float a) {
       jet_line(cx - 11, cy - 5, cx - 11, cy + 5, 2, C_PURPLE, a);
       jet_line(cx + 11, cy - 5, cx + 11, cy + 5, 2, C_PURPLE, a);
       break;
-    case 4:  // шагомер
-      draw_icon(1, cx, cy, C_TEXT2, a);
+    case 4:  // шагомер: два следа
+      jet_rrect(cx - 9, cy - 9, cx - 2, cy + 4, 3.5f, 0xFFB067, a);
+      jet_circle(cx - 5.5f, cy - 6, 2.4f, 0xFFB067, a);
+      jet_rrect(cx + 2, cy - 2, cx + 9, cy + 11, 3.5f, 0xFFB067, a);
+      jet_circle(cx + 5.5f, cy + 1, 2.4f, 0xFFB067, a);
       break;
-    default:  // взмах
-      jet_arc(cx, cy + 2, 9, 2, 2.2f, 4.2f, 0x6DD58C, a);
-      jet_line(cx + 7, cy - 7, cx + 12, cy - 10, 2, 0x6DD58C, a);
+    default:  // пробуждение взмахом: ладонь + дуга движения
+      jet_rrect(cx - 5, cy - 1, cx + 5, cy + 9, 3, 0x6DD58C, a);
+      jet_line(cx - 4, cy - 1, cx - 4, cy - 8, 2, 0x6DD58C, a);
+      jet_line(cx - 1, cy - 1, cx - 1, cy - 10, 2, 0x6DD58C, a);
+      jet_line(cx + 2, cy - 1, cx + 2, cy - 8, 2, 0x6DD58C, a);
+      jet_arc(cx + 1, cy + 2, 11, 1.8f, 2.2f, 3.9f, 0x6DD58C, a);
       break;
   }
 }
@@ -1040,7 +1046,10 @@ static void draw_setting_tile(int i, float y, float a, bool pressed, float sc) {
   draw_setting_icon(i, X(-80), Y(0), a);
   char b[40];
   static const char *const titles[6] = {"Яркость", "Экран", "Звук касаний", "Вибрация", "Шагомер", "Пробуждение"};
-  jet_text(jet_font_16, titles[i], X(-52), Y(-21), C_TEXT, a, 0, bg, sc);
+  const float tw = jet_text_width(jet_font_16, titles[i]);
+  const float tmax = (i <= 1) ? 100.0f : 92.0f;
+  const float tsc = tw > tmax ? tmax / tw : 1.0f;
+  jet_text(jet_font_16, titles[i], X(-52), Y(-21), C_TEXT, a, 0, bg, tsc * sc);
 
   if (i == 0) {
     snprintf(b, sizeof(b), "%d%%", (int)(bright * 100 / 255));
@@ -1054,25 +1063,36 @@ static void draw_setting_tile(int i, float y, float a, bool pressed, float sc) {
   }
   if (i == 1) {
     jet_text(jet_font_12, timeout_text(disp_timeout_s), X(104), Y(-21), C_TEXT2, a, 2, bg, sc);
-    jet_text(jet_font_12, "Скорость гашения", X(-52), Y(13), C_TEXT3, a, 0, bg, sc);
+    const char *sub = "Скорость гашения";
+    const float sw = jet_text_width(jet_font_12, sub);
+    const float ssc = sw > 100 ? 100.0f / sw : 1.0f;
+    jet_text(jet_font_12, sub, X(-52), Y(13), C_TEXT3, a, 0, bg, ssc * sc);
     return;
   }
   if (i == 2) {
-    jet_text(jet_font_12, sound_on ? "включён" : "выключен", X(-52), Y(13), C_TEXT3, a, 0, bg, sc);
+    { const char *sub = sound_on ? "включён" : "выключен";
+      const int sw = jet_text_width(jet_font_12, sub); const float ssc = sw > 92 ? 92.0f / sw : 1.0f;
+      jet_text(jet_font_12, sub, X(-52), Y(13), C_TEXT3, a, 0, bg, ssc * sc); }
     draw_switch(X(48), Y(-12), sound_on, a);
     return;
   }
   if (i == 3) {
-    jet_text(jet_font_12, vibro_on ? "включена" : "выключена", X(-52), Y(13), C_TEXT3, a, 0, bg, sc);
+    { const char *sub = vibro_on ? "включена" : "выключена";
+      const int sw = jet_text_width(jet_font_12, sub); const float ssc = sw > 92 ? 92.0f / sw : 1.0f;
+      jet_text(jet_font_12, sub, X(-52), Y(13), C_TEXT3, a, 0, bg, ssc * sc); }
     draw_switch(X(48), Y(-12), vibro_on, a);
     return;
   }
   if (i == 4) {
-    jet_text(jet_font_12, sw_steps_on ? "программный · вкл" : "программный · выкл", X(-52), Y(13), C_TEXT3, a, 0, bg, sc);
+    { const char *sub = sw_steps_on ? "программный · вкл" : "программный · выкл";
+      const int sw = jet_text_width(jet_font_12, sub); const float ssc = sw > 92 ? 92.0f / sw : 1.0f;
+      jet_text(jet_font_12, sub, X(-52), Y(13), C_TEXT3, a, 0, bg, ssc * sc); }
     draw_switch(X(48), Y(-12), sw_steps_on, a);
     return;
   }
-  jet_text(jet_font_12, wave_wake_on ? "взмахом · вкл" : "взмахом · выкл", X(-52), Y(13), C_TEXT3, a, 0, bg, sc);
+  { const char *sub = wave_wake_on ? "взмахом · вкл" : "взмахом · выкл";
+    const int sw = jet_text_width(jet_font_12, sub); const float ssc = sw > 92 ? 92.0f / sw : 1.0f;
+    jet_text(jet_font_12, sub, X(-52), Y(13), C_TEXT3, a, 0, bg, ssc * sc); }
   draw_switch(X(48), Y(-12), wave_wake_on, a);
 }
 
