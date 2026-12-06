@@ -549,7 +549,7 @@ static uint16_t charge_ma = 200;
 static uint16_t disp_timeout_s = 30;
 static bool sound_on = true;
 static bool vibro_on = true;
-static bool sw_steps_on = true;
+static bool sw_steps_on = false;
 static uint32_t last_activity;
 static bool swallow_touch;
 static uint32_t off_at_ms;
@@ -887,6 +887,9 @@ static void draw_detail_steps(float a, float dy) {
   char b[32];
   jet_text(jet_font_12, "из 10 000", 120, 112 + dy, C_TEXT3, a, 1, -1);
   jet_text(jet_font_12, "Сегодня", 120, 54 + dy, C_TEXT2, a, 1, -1);
+  // зелёная точка на 1 с после события шагомера
+  const uint32_t ems = steps_event_ms();
+  if (ems && jet_ms() - ems < 1000) jet_circle(214, 32 + dy, 6, 0x34C759, a);
 
   int32_t hk[16];
   uint32_t hc[16];
@@ -1988,6 +1991,9 @@ static void detail_update(float dt) {
     if (jet_finger.released) save_ui();
   }
   if (detail_app == APP_STEPS) {
+    static bool dot_on;
+    const bool dnow = steps_event_ms() && jet_ms() - steps_event_ms() < 1000;
+    if (dnow != dot_on) { dot_on = dnow; jet_damage(202, 22, 226, 42); }
     const uint32_t n = steps_today();
     char txt[16];
     snprintf(txt, sizeof(txt), "%lu", (unsigned long)n);
@@ -2930,7 +2936,7 @@ void setup() {
   disp_timeout_s = ui_prefs.getUShort("timeout", 30);
   sound_on = ui_prefs.getBool("sound", true);
   vibro_on = ui_prefs.getBool("vib", true);
-  sw_steps_on = ui_prefs.getBool("swstep", true);
+  sw_steps_on = ui_prefs.getBool("swstep", false);
   charge_ma = ui_prefs.getUShort("chg", 200);
   if (charge_ma != 100 && charge_ma != 200 && charge_ma != 300 && charge_ma != 400) charge_ma = 200;
   for (int i = 0; i < 4; i++) if (TIMEOUTS[i] == disp_timeout_s) timeout_idx = i;

@@ -20,7 +20,8 @@ static int32_t s_day = -1;
 static uint32_t s_last_poll;
 static uint32_t s_last_save;
 static bool s_hw_seen;
-static bool s_sw_enabled = true;
+static bool s_sw_enabled = false;
+static uint32_t s_event_ms;
 static bool s_sw_armed = true;
 static bool s_sw_init;
 static uint32_t s_sw_last_ms, s_sw_last_step;
@@ -162,6 +163,13 @@ bool steps_begin() {
   bma_io(addr, 0x5E, fc, 64, true, false);
   JET_LOG("steps: init cfg=%d all=%d acc=%d ped=%d raw=%lu fc=%02X/%02X rev=%02X\n",
           cfg, allfeat, acc, ped_after, (unsigned long)s_raw_last, fc[0x36], fc[0x37], fc[0x3A]);
+  uint8_t pwr = 0, ac0 = 0, ac1 = 0, ist0 = 0, ist1 = 0;
+  bma_io(addr, 0x7D, &pwr, 1, true, false);
+  bma_io(addr, 0x40, &ac0, 1, true, false);
+  bma_io(addr, 0x41, &ac1, 1, true, false);
+  bma_io(addr, 0x1C, &ist0, 1, true, false);
+  bma_io(addr, 0x1D, &ist1, 1, true, false);
+  JET_LOG("steps: regs pwr=%02X acc=%02X/%02X int=%02X/%02X\n", pwr, ac0, ac1, ist0, ist1);
 
   s_prefs.begin("steps", false);
   s_day = s_prefs.getInt("day", -1);
@@ -187,6 +195,13 @@ void steps_tick() {
   if (now - s_last_poll < 500) return;
   s_last_poll = now;
 
+  // Шагомер отдаёт событие по достижении watermark; читаем IRQ-статус.
+  const uint16_t irq = s_bma.readIrqStatus();
+  const bool ped = s_bma.isPedometer();
+  if (ped) {
+    s_event_ms = now;
+    JET_LOG("steps: irq pedometer status=0x%04X\n", irq);
+  }
   const uint32_t raw = s_bma.getPedometerCounter();
   uint32_t delta = raw - s_raw_last;
   if (delta > 5000) delta = 0;  // счётчик сбросился/перезапустился
@@ -202,6 +217,7 @@ void steps_tick() {
   }
   if (delta) {
     s_hw_seen = true;
+    s_event_ms = now;
     JET_LOG("steps: hw +%lu (raw %lu, today %lu)\n", (unsigned long)delta, (unsigned long)raw, (unsigned long)(s_today + delta));
   }
   s_today += delta;
@@ -235,6 +251,7 @@ void steps_sw_tick() {
   if (s_sw_armed && d > TH && s_sw_prev <= TH && now - s_sw_last_step > 280) {
     s_sw_last_step = now;
     s_sw_armed = false;
+    s_event_ms = now;
     ++s_today;
     JET_LOG("steps: sw +1 (d=%.3f today=%lu)\n", d, (unsigned long)s_today);
     if (s_today - s_written >= 20 || now - s_last_save > 60000) save_state();
@@ -321,4 +338,8 @@ void steps_sw_enabled(bool on) {
 
 bool steps_sw_is_enabled() {
   return s_sw_enabled;
+}
+
+uint32_t steps_event_ms() {
+  return s_event_ms;
 }
