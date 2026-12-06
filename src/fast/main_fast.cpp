@@ -69,8 +69,11 @@ static const int APP_N = sizeof(APPS) / sizeof(APPS[0]);
 // ---------------- переходы ----------------
 static bool trans_active;
 static bool trans_horizontal;
-static bool trans_exit_left;
+static bool trans_exit_right;
 static uint16_t *trans_snap;
+static bool swipe_back, swipe_close, swipe_commit;
+static float swipe_x, swipe_x0;
+static int swipe_target;
 static int trans_from, trans_to;
 static float trans_t;
 #define TRANS_DUR 0.26f
@@ -94,13 +97,13 @@ static void about_back() {
   trans_horizontal = trans_snap != nullptr && trans_active;
 }
 
-// Назад: старый экран-карточка уезжает влево, открывая меню/циферблат.
+// Назад: старый экран-карточка уезжает вправо, открывая меню/циферблат.
 static void go_back_to(int to) {
   if (trans_active) return;
   if (!trans_snap) trans_snap = (uint16_t *)heap_caps_malloc((size_t)JET_W * JET_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (trans_snap) jet_snapshot(trans_snap);
   go(to);
-  trans_exit_left = trans_snap != nullptr && trans_active;
+  trans_exit_right = trans_snap != nullptr && trans_active;
 }
 
 // ---------------- время ----------------
@@ -1558,6 +1561,11 @@ static void draw() {
     draw_timer_done();
     return;
   }
+  if (swipe_back) {
+    draw_screen(swipe_target, 1, 0);
+    if (trans_snap) jet_blit_display((int)swipe_x, 0, trans_snap, JET_W, JET_H);
+    return;
+  }
   if (!trans_active) {
     draw_screen(screen, 1, 0);
     draw_banner();
@@ -1569,10 +1577,10 @@ static void draw() {
     jet_blit_display((int)(p * JET_W), 0, trans_snap, JET_W, JET_H);
     return;
   }
-  if (trans_exit_left && trans_snap) {
+  if (trans_exit_right && trans_snap) {
     const float p = jet_ease_in_out(trans_t / TRANS_DUR);
     draw_screen(trans_to, 1, 0);
-    jet_blit_display((int)(-p * JET_W), 0, trans_snap, JET_W, JET_H);
+    jet_blit_display((int)(p * JET_W), 0, trans_snap, JET_W, JET_H);
     return;
   }
   // Новый экран едет поверх старого; старый не перерисовывается. На шину уходит
@@ -1710,10 +1718,6 @@ static void list_update(float dt) {
   if (jet_finger.tap) {
     const int i = list_hit(jet_finger.y);
     if (i >= 0) open_app(i);
-  }
-  if (jet_finger.released && jet_finger.dragging && jet_finger.edge == JET_EDGE_LEFT &&
-      jet_finger.x > jet_finger.x0 + 55) {
-    go_back_to(SC_FACE);
   }
 }
 
@@ -2175,11 +2179,6 @@ static void detail_update(float dt) {
       }
     }
   }
-  if (jet_finger.released && jet_finger.dragging && jet_finger.edge == JET_EDGE_LEFT &&
-      jet_finger.x > jet_finger.x0 + 55) {
-    if (screen == SC_ABOUT) about_back();
-    else go_back_to(SC_LIST);
-  }
 }
 
 static void about_update(float dt) {
@@ -2199,8 +2198,8 @@ static void about_update(float dt) {
     const float x = jet_finger.x, y = jet_finger.y;
     if ((x - 34) * (x - 34) + (y - 30) * (y - 30) < 26 * 26) back_tap = true;
   }
-  const bool back_edge = jet_finger.released && jet_finger.dragging && jet_finger.edge == JET_EDGE_LEFT &&
-                         jet_finger.x > jet_finger.x0 + 55;
+  const bool back_edge = about_detail >= 0 && jet_finger.released && jet_finger.dragging &&
+                         jet_finger.edge == JET_EDGE_LEFT && jet_finger.x > jet_finger.x0 + 55;
 
   if (detail) {
     if (detail == 3 && motion_moved) jet_damage(44, 104, 200, 226);
@@ -2450,7 +2449,7 @@ static void update(float dt) {
   if (trans_active) {
     trans_t += dt;
     const float p = jet_ease_in_out(trans_t >= TRANS_DUR ? 1.0f : trans_t / TRANS_DUR);
-    if (trans_horizontal || trans_exit_left) {
+    if (trans_horizontal || trans_exit_right) {
       jet_damage_all();
     } else {
     const float dy = trans_dy(trans_from, trans_to, p);
@@ -2466,11 +2465,75 @@ static void update(float dt) {
       screen = trans_to;
       trans_active = false;
       trans_horizontal = false;
-      trans_exit_left = false;
+      trans_exit_right = false;
       trans_t = TRANS_DUR;
       if (screen == SC_FACE) cap_ok = false;
       jet_damage_all();
     }
+    return;
+  }
+
+  // Интерактивный свайп назад: карточка следует за пальцем, отпускание
+  // либо возвращает её, либо доводит уход.
+  if (!swipe_back && !trans_active &&
+      jet_finger.dragging && jet_finger.horiz && jet_finger.edge == JET_EDGE_LEFT &&
+      jet_finger.x > jet_finger.x0 + 8) {
+    int target = -1;
+    if (screen == SC_DETAIL) target = SC_LIST;
+    else if (screen == SC_LIST) target = SC_FACE;
+    else if (screen == SC_ABOUT && about_detail < 0) { detail_app = 2; target = SC_DETAIL; }
+    if (target >= 0) {
+      if (!trans_snap) trans_snap = (uint16_t *)heap_caps_malloc((size_t)JET_W * JET_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+      if (trans_snap) {
+        jet_snapshot(trans_snap);
+        swipe_back = true;
+        swipe_close = false;
+        swipe_commit = false;
+        swipe_target = target;
+        swipe_x0 = jet_finger.x0;
+        swipe_x = jet_finger.x - swipe_x0;
+        if (swipe_x < 0) swipe_x = 0;
+        if (swipe_x > JET_W) swipe_x = JET_W;
+        jet_damage_all();
+        return;
+      }
+    }
+  }
+  if (swipe_back) {
+    if (!swipe_close) {
+      if (jet_finger.down || jet_finger.pressed) {
+        float x = jet_finger.x - swipe_x0;
+        if (x < 0) x = 0;
+        if (x > JET_W) x = JET_W;
+        swipe_x = x;
+        jet_damage_all();
+        return;
+      }
+      if (jet_finger.released) {
+        swipe_close = true;
+        swipe_commit = swipe_x > JET_W * 0.32f || fabsf(jet_finger.vx) > 500;
+      }
+      jet_damage_all();
+      return;
+    }
+    const float speed = JET_W / 0.14f;
+    swipe_x += (swipe_commit ? speed : -speed) * dt;
+    if (swipe_x >= JET_W) {
+      screen = swipe_target;
+      swipe_back = false;
+      swipe_close = false;
+      trans_active = false;
+      jet_damage_all();
+      return;
+    }
+    if (swipe_x <= 0) {
+      swipe_x = 0;
+      swipe_back = false;
+      swipe_close = false;
+      jet_damage_all();
+      return;
+    }
+    jet_damage_all();
     return;
   }
 
