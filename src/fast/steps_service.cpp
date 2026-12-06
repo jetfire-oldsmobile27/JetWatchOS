@@ -237,6 +237,9 @@ void steps_clear_all() {
 void steps_set_today(uint32_t n) {
   if (!s_ready) return;
   if (n > 500000) n = 500000;
+  // Телефон присылает абсолютное значение; не даём ему откатить шаги,
+  // которые уже добавил аппаратный счётчик часов.
+  if (n < s_today) n = s_today;
   const int32_t key = day_key_now();
   if (key >= 0 && key != s_day) {
     if (s_day >= 0) hist_archive(s_day, s_today);
