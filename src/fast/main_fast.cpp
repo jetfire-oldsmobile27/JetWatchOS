@@ -69,6 +69,7 @@ static const int APP_N = sizeof(APPS) / sizeof(APPS[0]);
 // ---------------- переходы ----------------
 static bool trans_active;
 static bool trans_horizontal;
+static bool trans_exit_down;
 static uint16_t *trans_snap;
 static int trans_from, trans_to;
 static float trans_t;
@@ -91,6 +92,15 @@ static void about_back() {
   if (trans_snap) jet_snapshot(trans_snap);
   go(SC_DETAIL);
   trans_horizontal = trans_snap != nullptr && trans_active;
+}
+
+// Назад: старый экран-карточка уезжает вниз, снизу открывается меню/циферблат.
+static void go_back_to(int to) {
+  if (trans_active) return;
+  if (!trans_snap) trans_snap = (uint16_t *)heap_caps_malloc((size_t)JET_W * JET_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (trans_snap) jet_snapshot(trans_snap);
+  go(to);
+  trans_exit_down = trans_snap != nullptr && trans_active;
 }
 
 // ---------------- время ----------------
@@ -648,16 +658,18 @@ static void draw_face(float a, float dy) {
 
 }
 
-static void draw_app_row(int i, float y, float a, bool pressed) {
+static void draw_app_row(int i, float y, float a, bool pressed, float sc) {
   const AppDef &d = APPS[i];
-  jet_rrect(8, y, 232, y + 64, 20, pressed ? C_CARD_PRESS : C_CARD, a);
+  const float cx = 120, cy = y + 32;
+  auto X = [&](float dx) { return cx + dx * sc; };
+  auto Y = [&](float dy) { return cy + dy * sc; };
+  jet_rrect(X(-112), Y(-32), X(112), Y(32), 20 * sc, pressed ? C_CARD_PRESS : C_CARD, a);
   const uint32_t bg = pressed ? C_CARD_PRESS : C_CARD;
-  jet_circle(40, y + 32, 20, mix(bg, d.color, 0.16f), a);
-  draw_icon(d.icon, 40, y + 32, d.color, a);
+  jet_circle(X(-80), Y(0), 20 * sc, mix(bg, d.color, 0.16f), a);
+  draw_icon(d.icon, X(-80), Y(0), d.color, a);
   const int bw = jet_text_width(jet_font_24, d.name);
-  const float sc = bw > 136 ? 136.0f / bw : 1.0f;
-  jet_text(jet_font_24, d.name, 68, y + 9 + (jet_font_24.line - jet_font_24.line * sc) * 0.5f,
-           C_TEXT, a, 0, bg, sc);
+  const float tsc = bw > 136 ? 136.0f / bw : 1.0f;
+  jet_text(jet_font_24, d.name, X(-52), Y(-23), C_TEXT, a, 0, bg, tsc * sc);
   char sub[40];
   if (i == 1) snprintf(sub, sizeof(sub), "%lu из 10 000", (unsigned long)steps_today());
   else if (i == 3) snprintf(sub, sizeof(sub), "%s · %s", tm_mode ? "Таймер" : "Секундомер",
@@ -665,10 +677,9 @@ static void draw_app_row(int i, float y, float a, bool pressed) {
   else if (i == 6) snprintf(sub, sizeof(sub), notif_unread ? "%d новых" : "Нет новых", notif_unread);
   else if (i == 7) snprintf(sub, sizeof(sub), "%02u:%02u · %s", alarm_minutes() / 60, alarm_minutes() % 60,
                              alarm_enabled() ? "вкл" : "выкл");
-  jet_text(jet_font_12, (i == 1 || i >= 6) ? sub : d.sub, 68, y + 42, C_TEXT2, a, 0, bg);
-  // шеврон внутри плитки, а не на самой кромке
-  jet_line(220, y + 26, 226, y + 32, 1.8f, C_TEXT3, a);
-  jet_line(226, y + 32, 220, y + 38, 1.8f, C_TEXT3, a);
+  jet_text(jet_font_12, (i == 1 || i >= 6) ? sub : d.sub, X(-52), Y(10), C_TEXT2, a, 0, bg, sc);
+  jet_line(X(100), Y(-6), X(106), Y(0), 1.8f * sc, C_TEXT3, a);
+  jet_line(X(106), Y(0), X(100), Y(6), 1.8f * sc, C_TEXT3, a);
 }
 
 static void draw_list(float a, float dy) {
@@ -682,7 +693,10 @@ static void draw_list(float a, float dy) {
     if (y + 64 < 50 || y > 242) continue;
     bool pressed = jet_finger.down && !list_dragging && jet_finger.y > y && jet_finger.y < y + 64 &&
                    jet_finger.x > 8 && jet_finger.x < 232;
-    draw_app_row(i, y, a, pressed);
+    const float cy = y + 32.0f;
+    const float d = jet_clamp01(fabsf(cy - 146.0f) / 94.0f);
+    const float sc = 0.86f + 0.14f * (1.0f - d);
+    draw_app_row(i, y, a, pressed, sc);
   }
   jet_clip_clear();
 }
@@ -1555,6 +1569,12 @@ static void draw() {
     jet_blit_display((int)(p * JET_W), 0, trans_snap, JET_W, JET_H);
     return;
   }
+  if (trans_exit_down && trans_snap) {
+    const float p = jet_ease_in_out(trans_t / TRANS_DUR);
+    draw_screen(trans_to, 1, 0);
+    jet_blit_display(0, (int)(p * JET_H), trans_snap, JET_W, JET_H);
+    return;
+  }
   // Новый экран едет поверх старого; старый не перерисовывается. На шину уходит
   // только та часть, которую новый экран уже закрыл, — переход дешевле полного кадра
   const float p = jet_ease_in_out(trans_t / TRANS_DUR);
@@ -1585,7 +1605,7 @@ static void pl_goto(int i) {
 
 static void open_app(int i) {
   if (i == 0) {
-    go(SC_FACE);
+    go_back_to(SC_FACE);
     return;
   }
   detail_app = i;
@@ -1642,7 +1662,7 @@ static void list_update(float dt) {
   if (back_gesture) {
     if (jet_finger.released) {
       back_gesture = false;
-      if (jet_finger.y > jet_finger.y0 + 55) go(SC_FACE);
+      if (jet_finger.y > jet_finger.y0 + 55) go_back_to(SC_FACE);
     }
   } else if (jet_finger.dragging && !jet_finger.horiz && jet_finger.down) {
     if (!list_dragging) {
@@ -2080,7 +2100,7 @@ static void detail_update(float dt) {
   if (jet_finger.tap) {
     const float x = jet_finger.x, y = jet_finger.y;
     if ((x - 34) * (x - 34) + (y - 30) * (y - 30) < 26 * 26) {
-      go(SC_LIST);
+      go_back_to(SC_LIST);
       return;
     }
     if (detail_app == 5 && x > 28 && x < 212 && y > 194 && y < 232) {
@@ -2154,7 +2174,7 @@ static void detail_update(float dt) {
   if (jet_finger.released && jet_finger.dragging && jet_finger.edge == JET_EDGE_LEFT &&
       jet_finger.x > jet_finger.x0 + 55) {
     if (screen == SC_ABOUT) about_back();
-    else go(SC_LIST);
+    else go_back_to(SC_LIST);
   }
 }
 
@@ -2421,12 +2441,12 @@ static void update(float dt) {
     }
   }
 
-  if (boot && screen != SC_FACE && !trans_active) go(SC_FACE);
+  if (boot && screen != SC_FACE && !trans_active) go_back_to(SC_FACE);
 
   if (trans_active) {
     trans_t += dt;
     const float p = jet_ease_in_out(trans_t >= TRANS_DUR ? 1.0f : trans_t / TRANS_DUR);
-    if (trans_horizontal) {
+    if (trans_horizontal || trans_exit_down) {
       jet_damage_all();
     } else {
     const float dy = trans_dy(trans_from, trans_to, p);
@@ -2442,6 +2462,7 @@ static void update(float dt) {
       screen = trans_to;
       trans_active = false;
       trans_horizontal = false;
+      trans_exit_down = false;
       trans_t = TRANS_DUR;
       if (screen == SC_FACE) cap_ok = false;
       jet_damage_all();
