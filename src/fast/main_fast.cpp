@@ -69,7 +69,7 @@ static const int APP_N = sizeof(APPS) / sizeof(APPS[0]);
 // ---------------- переходы ----------------
 static bool trans_active;
 static bool trans_horizontal;
-static bool trans_exit_down;
+static bool trans_exit_left;
 static uint16_t *trans_snap;
 static int trans_from, trans_to;
 static float trans_t;
@@ -94,13 +94,13 @@ static void about_back() {
   trans_horizontal = trans_snap != nullptr && trans_active;
 }
 
-// Назад: старый экран-карточка уезжает вниз, снизу открывается меню/циферблат.
+// Назад: старый экран-карточка уезжает влево, открывая меню/циферблат.
 static void go_back_to(int to) {
   if (trans_active) return;
   if (!trans_snap) trans_snap = (uint16_t *)heap_caps_malloc((size_t)JET_W * JET_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (trans_snap) jet_snapshot(trans_snap);
   go(to);
-  trans_exit_down = trans_snap != nullptr && trans_active;
+  trans_exit_left = trans_snap != nullptr && trans_active;
 }
 
 // ---------------- время ----------------
@@ -1569,10 +1569,10 @@ static void draw() {
     jet_blit_display((int)(p * JET_W), 0, trans_snap, JET_W, JET_H);
     return;
   }
-  if (trans_exit_down && trans_snap) {
+  if (trans_exit_left && trans_snap) {
     const float p = jet_ease_in_out(trans_t / TRANS_DUR);
     draw_screen(trans_to, 1, 0);
-    jet_blit_display(0, (int)(p * JET_H), trans_snap, JET_W, JET_H);
+    jet_blit_display((int)(-p * JET_W), 0, trans_snap, JET_W, JET_H);
     return;
   }
   // Новый экран едет поверх старого; старый не перерисовывается. На шину уходит
@@ -1710,6 +1710,10 @@ static void list_update(float dt) {
   if (jet_finger.tap) {
     const int i = list_hit(jet_finger.y);
     if (i >= 0) open_app(i);
+  }
+  if (jet_finger.released && jet_finger.dragging && jet_finger.edge == JET_EDGE_LEFT &&
+      jet_finger.x > jet_finger.x0 + 55) {
+    go_back_to(SC_FACE);
   }
 }
 
@@ -2446,7 +2450,7 @@ static void update(float dt) {
   if (trans_active) {
     trans_t += dt;
     const float p = jet_ease_in_out(trans_t >= TRANS_DUR ? 1.0f : trans_t / TRANS_DUR);
-    if (trans_horizontal || trans_exit_down) {
+    if (trans_horizontal || trans_exit_left) {
       jet_damage_all();
     } else {
     const float dy = trans_dy(trans_from, trans_to, p);
@@ -2462,7 +2466,7 @@ static void update(float dt) {
       screen = trans_to;
       trans_active = false;
       trans_horizontal = false;
-      trans_exit_down = false;
+      trans_exit_left = false;
       trans_t = TRANS_DUR;
       if (screen == SC_FACE) cap_ok = false;
       jet_damage_all();
