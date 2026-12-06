@@ -2,6 +2,42 @@
 Generated: 2026-12-06T21:38:57  
 Git: `37cbc65`
 
+
+## 0. Critical update after A/B on hardware (read this first)
+
+A cold power cycle (USB + battery disconnected, 1–2 min) of the **old firmware**
+made the hardware counter finally count: `raw=18`, and its dump was:
+
+```text
+[BMADUMP] pconf=02 pctrl=04 acc=A9/01 imap=6E/00/00
+          fc=01/38/81 raw=18 irq=0000
+```
+
+So the *working* configuration is **not** `fc37=B8` and **not** APS on:
+
+* `pconf=0x02` (APS **off**);
+* `fc[0x36]=0x01`, `fc[0x37]=0x38` (0x80 must be cleared);
+* `imap=0x6E` (all feature IRQs), `remap[0x3E]=0x81`;
+* `acc=A9/01` (200 Hz / 4G);
+* `latch=1`.
+
+The fast firmware was subsequently changed to exactly this (`fc=01/38`,
+`pconf=02`, `imap=6E`, `remap=81`, no soft reset, 400 kHz, GPIO14 ISR, second
+`configAccelerometer()`). After a cold power cycle and 40–60 steps it **still
+reports `raw=0`**, while the old firmware on the same watch reports `raw=18`.
+
+This means the remaining difference is almost certainly the **I2C transport /
+initialization path**: old firmware uses Arduino `Wire` for BMA423 (and the rest
+of the bus), fast uses a custom `SensorCommCustom` callback over ESP-IDF
+`i2c_master` on I2C1. Config readback is correct, but the ASIC step engine does
+not advance. A direct `Wire` probe on I2C0 sharing the same pins hung the bus, so
+the next serious step is to move the whole I2C stack to `Wire` or implement a
+separate bit-banged/Wire BMA path.
+
+All registers, code, config stream, old-firmware init and logs are in the
+appendices below. The rest of this document still describes the original
+investigation and is useful as history.
+
 ## 1. Problem statement
 
 On **LilyGo T-Watch S3 Plus** (ESP32-S3, 240x240 ST7789, BMA423 accelerometer, AXP2101,

@@ -4,7 +4,9 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <SensorBMA423.hpp>
+#include <Wire.h>
 #include <driver/i2c_master.h>
+#include <driver/gpio.h>
 #include <time.h>
 
 #include "gfx/jet.h"
@@ -22,6 +24,8 @@ static uint32_t s_last_save;
 static bool s_hw_seen;
 static bool s_sw_enabled = false;
 static uint8_t s_bma_addr = 0x19;
+static volatile bool s_bma_irq;
+static void IRAM_ATTR bma_isr(void *) { s_bma_irq = true; }
 static bool s_aps_on;
 static uint32_t s_event_ms;
 static bool s_sw_armed = true;
@@ -144,13 +148,11 @@ bool steps_begin() {
   i2c_device_config_t dc = {};
   dc.dev_addr_length = I2C_ADDR_BIT_LEN_7;
   dc.device_address = addr;
-  dc.scl_speed_hz = 1000000;
+  dc.scl_speed_hz = 400000;
   if (i2c_master_bus_add_device(bus, &dc, &s_dev) != ESP_OK) return false;
-  // Принудительная «холодная» перезагрузка конфига: софт-ресет сбрасывает
-  // INTERNAL_STAT, а 200 мс хватает на чтение NVM (иначе записи отбрасываются).
-  uint8_t rst = 0xB6;
-  bma_io(addr, 0x7E, &rst, 1, true, true);
-  delay(200);
+  // НЕ делаем soft reset: старая прошивка после холодного старта работает
+  // без него, а сброс BMA оставляет step-движок выключенным даже при верном
+  // feature-config. На холодном старте чип уже в чистом состоянии.
   if (!s_bma.begin(bma_io, bma_hal)) {
     JET_LOG("steps: BMA423 init failed\n");
     return false;
@@ -165,9 +167,8 @@ bool steps_begin() {
   // в другой участок и remap остаётся заводским (00/2E вместо 81/3C).
   bma_feat_select0(addr);
   s_bma.setRemapAxes(SensorBMA423::REMAP_BOTTOM_LAYER_TOP_RIGHT_CORNER);
-  // ВАЖНО: сначала убираем лишний 0x80 из fc[0x37] (как после холодного
-  // старта старой прошивки), иначе enableFeature оставляет 0xB8 и движок спит.
-  bma_feat_setup(addr);
+  // Никакого полного read-modify-write feature-config, кроме библиотечных
+  // вызовов: лишняя запись 64 байт могла сбрасывать step-движок.
   bma_feat_select0(addr);
   s_bma.setStepCounterWatermark(1);
   const bool cfg = s_bma.configAccelerometer();
@@ -177,6 +178,16 @@ bool steps_begin() {
       SensorBMA423::FEATURE_STEP_CNTR | SensorBMA423::FEATURE_ACTIVITY |
       SensorBMA423::FEATURE_TILT | SensorBMA423::FEATURE_WAKEUP |
       SensorBMA423::FEATURE_ANY_MOTION | SensorBMA423::FEATURE_NO_MOTION, true);
+  // Как в старой прошивке: второй configAccelerometer после feature-config.
+  s_bma.configAccelerometer();
+  gpio_config_t ig = {};
+  ig.pin_bit_mask = 1ull << 14;
+  ig.mode = GPIO_MODE_INPUT;
+  ig.pull_down_en = GPIO_PULLDOWN_ENABLE;
+  ig.intr_type = GPIO_INTR_POSEDGE;
+  gpio_config(&ig);
+  gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
+  gpio_isr_handler_add((gpio_num_t)14, bma_isr, nullptr);
   bma_feat_select0(addr);
   s_bma.enablePedometerIRQ();
   s_bma.enableTiltIRQ();
@@ -236,6 +247,7 @@ void steps_tick() {
 
   // Шагомер отдаёт событие по достижении watermark; читаем IRQ-статус.
   const uint16_t irq = s_bma.readIrqStatus();
+  if (s_bma_irq) { s_bma_irq = false; JET_LOG("steps: int gpio edge\n"); }
   const bool ped = s_bma.isPedometer();
   if (irq) {
     // Любой feature-ивент: шаг, активность, наклон, пробуждение, движение
