@@ -576,6 +576,12 @@ static bool sound_on = true;
 static bool vibro_on = true;
 static bool sw_steps_on = false;
 static bool wave_wake_on = false;
+// Прокрутка настроек
+static float set_scroll, set_last_scroll;
+static JetSpring set_s;
+static bool set_drag, set_ready;
+static float set_last_y;
+static uint32_t set_tap_guard;
 static bool wave_wake_req;
 static bool wave_init;
 static uint32_t wave_last, wave_motion_at, wave_pose_at;
@@ -982,29 +988,114 @@ static void draw_switch(float x, float y, bool on, float a) {
   jet_circle(x + (on ? 30 : 12), y + 12, 9, 0xFFFFFF, a);
 }
 
+static float settings_max() {
+  const float content = 6 * 76.0f - 12.0f;
+  const float view = 186.0f;
+  return content > view ? content - view : 0;
+}
+
+static void draw_setting_icon(int i, float cx, float cy, float a) {
+  const uint32_t c = C_TEXT2;
+  switch (i) {
+    case 0:  // яркость
+      jet_circle(cx, cy, 6, C_ACCENT, a);
+      for (int k = 0; k < 8; k++) {
+        const float t = k * 0.785398f;
+        jet_line(cx + sinf(t) * 8.5f, cy - cosf(t) * 8.5f,
+                 cx + sinf(t) * 12.0f, cy - cosf(t) * 12.0f, 2.0f, C_ACCENT, a);
+      }
+      break;
+    case 1:  // экран
+      jet_rrect(cx - 9, cy - 7, cx + 9, cy + 7, 3, C_BLUE, a);
+      jet_line(cx - 5, cy + 10, cx + 5, cy + 10, 2, C_BLUE, a);
+      break;
+    case 2:  // звук
+      jet_rrect(cx - 9, cy - 3, cx - 4, cy + 3, 1.5f, C_GREEN, a);
+      jet_triangle(cx - 4, cy - 7, cx - 4, cy + 7, cx + 4, cy + 3, C_GREEN, a);
+      jet_triangle(cx - 4, cy - 7, cx + 4, cy - 3, cx + 4, cy + 3, C_GREEN, a);
+      jet_arc(cx + 3, cy, 8, 1.2f, -0.8f, 0.8f, C_GREEN, a);
+      break;
+    case 3:  // вибрация
+      jet_rrect(cx - 6, cy - 8, cx + 6, cy + 8, 3, C_PURPLE, a);
+      jet_line(cx - 11, cy - 5, cx - 11, cy + 5, 2, C_PURPLE, a);
+      jet_line(cx + 11, cy - 5, cx + 11, cy + 5, 2, C_PURPLE, a);
+      break;
+    case 4:  // шагомер
+      draw_icon(1, cx, cy, C_TEXT2, a);
+      break;
+    default:  // взмах
+      jet_arc(cx, cy + 2, 9, 2, 2.2f, 4.2f, 0x6DD58C, a);
+      jet_line(cx + 7, cy - 7, cx + 12, cy - 10, 2, 0x6DD58C, a);
+      break;
+  }
+}
+
+static void draw_setting_tile(int i, float y, float a, bool pressed, float sc) {
+  const float cx = 120, cy = y + 32;
+  auto X = [&](float dx) { return cx + dx * sc; };
+  auto Y = [&](float dy) { return cy + dy * sc; };
+  jet_rrect(X(-112), Y(-32), X(112), Y(32), 20 * sc, pressed ? C_CARD_PRESS : C_CARD, a);
+  const uint32_t bg = pressed ? C_CARD_PRESS : C_CARD;
+  jet_circle(X(-80), Y(0), 20 * sc, mix(bg, C_TEXT2, 0.16f), a);
+  draw_setting_icon(i, X(-80), Y(0), a);
+  char b[40];
+  static const char *const titles[6] = {"Яркость", "Экран", "Звук касаний", "Вибрация", "Шагомер", "Пробуждение"};
+  jet_text(jet_font_16, titles[i], X(-52), Y(-21), C_TEXT, a, 0, bg, sc);
+
+  if (i == 0) {
+    snprintf(b, sizeof(b), "%d%%", (int)(bright * 100 / 255));
+    jet_text(jet_font_12, b, X(104), Y(-21), C_TEXT2, a, 2, bg, sc);
+    const float sx0 = X(-52), sx1 = X(104);
+    jet_rrect(sx0, Y(18), sx1, Y(24), 3, C_TRACK, a);
+    const float kx = sx0 + (bright / 255.0f) * (sx1 - sx0);
+    jet_rrect(sx0, Y(18), kx, Y(24), 3, C_BLUE, a);
+    jet_circle(kx, Y(21), 7 * sc, 0xFFFFFF, a);
+    return;
+  }
+  if (i == 1) {
+    jet_text(jet_font_12, timeout_text(disp_timeout_s), X(104), Y(-21), C_TEXT2, a, 2, bg, sc);
+    jet_text(jet_font_12, "Скорость гашения", X(-52), Y(13), C_TEXT3, a, 0, bg, sc);
+    return;
+  }
+  if (i == 2) {
+    jet_text(jet_font_12, sound_on ? "включён" : "выключен", X(-52), Y(13), C_TEXT3, a, 0, bg, sc);
+    draw_switch(X(48), Y(-12), sound_on, a);
+    return;
+  }
+  if (i == 3) {
+    jet_text(jet_font_12, vibro_on ? "включена" : "выключена", X(-52), Y(13), C_TEXT3, a, 0, bg, sc);
+    draw_switch(X(48), Y(-12), vibro_on, a);
+    return;
+  }
+  if (i == 4) {
+    jet_text(jet_font_12, sw_steps_on ? "программный · вкл" : "программный · выкл", X(-52), Y(13), C_TEXT3, a, 0, bg, sc);
+    draw_switch(X(48), Y(-12), sw_steps_on, a);
+    return;
+  }
+  jet_text(jet_font_12, wave_wake_on ? "взмахом · вкл" : "взмахом · выкл", X(-52), Y(13), C_TEXT3, a, 0, bg, sc);
+  draw_switch(X(48), Y(-12), wave_wake_on, a);
+}
+
 static void draw_detail_settings(float a, float dy) {
-  jet_text(jet_font_16, "Яркость", 30, 62 + dy, C_TEXT, a, 0, 0);
-  char b[16];
-  snprintf(b, sizeof(b), "%d%%", (int)(bright * 100 / 255));
-  jet_text(jet_font_16, b, 210, 62 + dy, C_TEXT2, a, 2, 0);
-
-  const float sy = 88 + dy;
-  jet_rrect(28, sy, 212, sy + 8, 4, C_TRACK, a);
-  const float kx = 28 + (bright / 255.0f) * 184;
-  jet_rrect(28, sy, kx, sy + 8, 4, C_BLUE, a);
-  jet_circle(kx, sy + 4, 9, 0xFFFFFF, a);
-
-  jet_text(jet_font_16, "Экран", 30, 118 + dy, C_TEXT, a, 0, 0);
-  jet_text(jet_font_16, timeout_text(disp_timeout_s), 210, 118 + dy, C_TEXT2, a, 2, 0);
-
-  jet_text(jet_font_16, "Звук касаний", 30, 144 + dy, C_TEXT, a, 0, 0);
-  draw_switch(180, 132 + dy, sound_on, a);
-  jet_text(jet_font_16, "Вибрация", 30, 170 + dy, C_TEXT, a, 0, 0);
-  draw_switch(180, 158 + dy, vibro_on, a);
-  jet_text(jet_font_16, "Шагомер", 30, 196 + dy, C_TEXT, a, 0, 0);
-  draw_switch(180, 184 + dy, sw_steps_on, a);
-  jet_text(jet_font_12, "Пробуждение взмахом", 30, 222 + dy, C_TEXT2, a, 0, 0);
-  draw_switch(180, 210 + dy, wave_wake_on, a);
+  if (!set_ready) {
+    set_ready = true;
+    set_scroll = 0;
+    set_s.x = set_s.target = 0;
+  }
+  jet_clip(0, 52, 239, 239);
+  for (int i = 0; i < 6; i++) {
+    const float y = 52 + i * 76 - set_scroll + dy;
+    if (y + 64 < 50 || y > 242) continue;
+    const bool pressed = jet_finger.down && !set_drag && jet_finger.y > y && jet_finger.y < y + 64 &&
+                         jet_finger.x > 8 && jet_finger.x < 232;
+    draw_setting_tile(i, y, a, pressed, 1.0f);
+  }
+  jet_clip_clear();
+  if (settings_max() > 0) {
+    const float h = 186.0f * 186.0f / (186.0f + settings_max());
+    const float ty = 52 + (set_scroll / settings_max()) * (186.0f - h);
+    jet_rrect(234, ty, 237, ty + h, 1.5f, 0x3A3A40, a);
+  }
 }
 
 static void draw_detail_timer(float a, float dy) {
@@ -1916,6 +2007,7 @@ static void open_app(int i, int origin = SC_LIST, int enter_dir = 0) {
   if (i == APP_FLASHLIGHT) { flashlight_enter(); return; }
   if (i == APP_PC) { wifi_app_enter(); detail_app = APP_PC; go(SC_DETAIL); return; }
   if (i == APP_TIMER) timer_run = false;
+  if (i == APP_SETTINGS) { set_ready = false; }
   if (i == APP_STEPS) {
     steps_anim = 0;
     // Заполняем число сразу при входе: после перезапуска steps_txt пуст и
@@ -2075,59 +2167,111 @@ static void list_update(float dt) {
 static void detail_update(float dt) {
   if (detail_app == APP_SETTINGS) {
     bright = jet_brightness_get();  // яркость могли поменять по BLE
-    if (jet_finger.down && (jet_finger.dragging || jet_finger.pressed) && jet_finger.y0 > 78 && jet_finger.y0 < 110) {
-      if (jet_finger.y > 80 && jet_finger.y < 108 && jet_finger.x > 20 && jet_finger.x < 220) {
-        float v = (jet_finger.x - 28) / 184.0f;
-        v = jet_clamp01(v);
-        const uint8_t nv = (uint8_t)(20 + v * 235);
-        if ((int)nv != (int)bright) {
-          static int bright_tick = -1;
-          const int bi = (int)nv / 24;
-          if (bi != bright_tick) {
-            bright_tick = bi;
-            haptics_tick();
-          }
-          bright = nv;
-          jet_brightness(bright);
-          jet_damage(20, 60, 220, 116);
-        }
+    if (!set_ready) {
+      set_ready = true;
+      set_scroll = 0;
+      set_s.x = set_s.target = 0;
+      set_drag = false;
+    }
+    const float maxs = settings_max();
+    if (jet_finger.dragging && !jet_finger.horiz && jet_finger.down) {
+      if (!set_drag) {
+        set_drag = true;
+        set_last_y = jet_finger.y;
+        set_s.x = set_scroll;
+        set_s.v = 0;
+      }
+      const float d = jet_finger.y - set_last_y;
+      set_last_y = jet_finger.y;
+      const float before = set_s.x;
+      set_s.x -= d;
+      if (set_s.x < 0) set_s.x = -jet_rubber(-set_s.x);
+      else if (set_s.x > maxs) set_s.x = maxs + jet_rubber(set_s.x - maxs);
+      if ((before >= 0 && set_s.x < 0) || (before <= maxs && set_s.x > maxs)) haptics_bump();
+      set_s.target = set_s.x;
+      set_scroll = set_s.x;
+      jet_damage(0, 52, 239, 239);
+    } else {
+      if (set_drag && jet_finger.released) {
+        set_drag = false;
+        float v = -jet_finger.vy;
+        if (fabsf(v) < 40) v = 0;
+        set_s.x = set_scroll;
+        set_s.v = v;
+        float target = set_scroll + v * 0.16f;
+        target = target < 0 ? 0 : target > maxs ? maxs : target;
+        set_s.target = target;
+      }
+      if (!set_drag) {
+        jet_spring_run(set_s, jet_spring(0.36f, 0.92f), dt);
+        set_scroll = set_s.x;
       }
     }
+    if (fabsf(set_scroll - set_last_scroll) > 0.05f) {
+      static int set_tick = -9999;
+      const int ti = (int)((set_scroll + 52.0f) / 76.0f);
+      if (ti != set_tick) { set_tick = ti; haptics_tick(); }
+      jet_damage(0, 52, 239, 239);
+      set_last_scroll = set_scroll;
+    }
+    if (jet_finger.down && (fabsf(jet_finger.x - jet_finger.x0) > 8 || fabsf(jet_finger.y - jet_finger.y0) > 8))
+      set_tap_guard = jet_ms() + 220;
     if (jet_finger.tap) {
-      const float x = jet_finger.x, y = jet_finger.y;
-      if (y > 104 && y < 126) {
-        timeout_idx = (timeout_idx + 1) % 4;
-        disp_timeout_s = TIMEOUTS[timeout_idx];
-        save_ui();
-        jet_damage(20, 104, 220, 142);
-      } else if (x > 168 && x < 232 && y > 124 && y < 156) {
-        sound_on = !sound_on;
-        save_ui();
-        jet_damage(168, 124, 232, 158);
-      } else if (x > 168 && x < 232 && y > 156 && y < 188) {
-        vibro_on = !vibro_on;
-        haptics_enabled(vibro_on);
-        JET_LOG("haptics: enabled %d\n", vibro_on ? 1 : 0);
-        if (vibro_on) haptics_click();
-        save_ui();
-        jet_damage(168, 156, 232, 190);
-      } else if (x > 168 && x < 232 && y > 182 && y < 208) {
-        sw_steps_on = !sw_steps_on;
-        steps_sw_enabled(sw_steps_on);
-        if (vibro_on) haptics_click();
-        save_ui();
-        jet_damage(0, 182, 239, 210);
-      } else if (x > 168 && x < 232 && y > 206 && y < 238) {
-        wave_wake_on = !wave_wake_on;
-        wave_init = false;
-        if (vibro_on) haptics_click();
-        save_ui();
-        JET_LOG("wake: wave %s\n", wave_wake_on ? "on" : "off");
-        jet_damage(0, 206, 239, 239);
+      const float mdx = fabsf(jet_finger.x - jet_finger.x0), mdy = fabsf(jet_finger.y - jet_finger.y0);
+      if ((int32_t)(jet_ms() - set_tap_guard) < 0 || mdx > 10 || mdy > 12) set_tap_guard = 0;
+      else if (jet_finger.x > 8 && jet_finger.x < 232 && jet_finger.y > 52 && jet_finger.y < 239) {
+        const float yy = jet_finger.y - 52 + set_scroll;
+        const int i = (int)(yy / 76.0f);
+        if (i >= 0 && i < 6 && yy - i * 76.0f <= 64.0f) {
+          if (i == 0) {
+            float v = (jet_finger.x - 68.0f) / 148.0f;
+            v = jet_clamp01(v);
+            const uint8_t nv = (uint8_t)(20 + v * 235);
+            if ((int)nv != (int)bright) {
+              static int bright_tick = -1;
+              const int bi = (int)nv / 24;
+              if (bi != bright_tick) { bright_tick = bi; haptics_tick(); }
+              bright = nv;
+              jet_brightness(bright);
+              save_ui();
+              jet_damage(0, 52, 239, 239);
+            }
+          } else if (i == 1) {
+            timeout_idx = (timeout_idx + 1) % 4;
+            disp_timeout_s = TIMEOUTS[timeout_idx];
+            save_ui();
+            haptics_click();
+            jet_damage(8, 52 + 76 - (int)set_scroll, 232, 52 + 76 + 64 - (int)set_scroll);
+          } else if (i == 2) {
+            sound_on = !sound_on;
+            save_ui();
+            haptics_click();
+            jet_damage(0, 52, 239, 239);
+          } else if (i == 3) {
+            vibro_on = !vibro_on;
+            haptics_enabled(vibro_on);
+            if (vibro_on) haptics_click();
+            save_ui();
+            jet_damage(0, 52, 239, 239);
+          } else if (i == 4) {
+            sw_steps_on = !sw_steps_on;
+            steps_sw_enabled(sw_steps_on);
+            if (vibro_on) haptics_click();
+            save_ui();
+            jet_damage(0, 52, 239, 239);
+          } else if (i == 5) {
+            wave_wake_on = !wave_wake_on;
+            wave_init = false;
+            if (vibro_on) haptics_click();
+            save_ui();
+            jet_damage(0, 52, 239, 239);
+          }
+        }
       }
     }
     if (jet_finger.released) save_ui();
   }
+
   if (detail_app == APP_STEPS) {
     static bool dot_on;
     const bool dnow = steps_event_ms() && jet_ms() - steps_event_ms() < 1000;
