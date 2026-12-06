@@ -73,6 +73,10 @@ bool jpmu_begin() {
   if (pmu_r(0x93, &v, 1)) pmu_w(0x93, (uint8_t)((v & 0xE0) | 28));
   if (pmu_r(0x94, &v, 1)) pmu_w(0x94, (uint8_t)((v & 0xE0) | 28));
   if (pmu_r(0x90, &v, 1)) pmu_w(0x90, (uint8_t)(v | 0x06));  // ALDO2 | ALDO3
+  // BLDO2 = питание DRV2605 (вибромотор). После полного отключения PMU
+  // канал выключен, поэтому включаем его и ставим 3.3 В на каждом старте.
+  if (pmu_r(0x97, &v, 1)) pmu_w(0x97, (uint8_t)((v & 0xE0) | 28));
+  if (pmu_r(0x90, &v, 1)) pmu_w(0x90, (uint8_t)(v | 0x20));  // BLDO2 on
   // АЦП батареи, поиск батареи, топливомер
   pmu_set(0x30, 0x01);
   pmu_set(0x18, 0x08);

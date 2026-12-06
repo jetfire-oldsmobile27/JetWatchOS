@@ -1581,7 +1581,7 @@ static void draw_detail(float a, float dy) {
   jet_circle(34, 30 + dy, 17, 0x1C1C1F, a);
   jet_line(38, 23 + dy, 30, 30 + dy, 2, C_TEXT, a);
   jet_line(30, 30 + dy, 38, 37 + dy, 2, C_TEXT, a);
-  if (detail_app >= 0 && detail_app != 4) {  // у плеера своя шапка без подписи «Музыка»
+  if (detail_app >= 0 && detail_app != APP_MUSIC && detail_app != APP_IR) {  // у плеера/пульта своя шапка
     const char *name = APPS[detail_app].name;
     const int bw = jet_text_width(jet_font_24, name);
     const float maxw = detail_app == APP_NOTIF ? 132.0f : 155.0f;
@@ -1840,6 +1840,7 @@ static void detail_update(float dt) {
       } else if (x > 168 && x < 232 && y > 162 && y < 198) {
         vibro_on = !vibro_on;
         haptics_enabled(vibro_on);
+  JET_LOG("haptics: enabled %d\n", vibro_on ? 1 : 0);
         if (vibro_on) haptics_click();
         save_ui();
         jet_damage(168, 162, 232, 200);
@@ -2208,7 +2209,6 @@ static void detail_update(float dt) {
         jet_damage(24, 188, 216, 238);
       }
     }
-    if (detail_app == APP_IR) { ir_app_update(dt); }
   if (detail_app == APP_MUSIC) {
       const float bx = art_ready() ? 168.0f : 120.0f;
       const float dx = x - bx, dyy = y - 126;
@@ -2286,7 +2286,7 @@ static void about_update(float dt) {
                          jet_finger.edge == JET_EDGE_LEFT && jet_finger.x > jet_finger.x0 + 55;
 
   if (detail) {
-    if (detail == 2 && jet_finger.tap && jet_finger.y > 202 && jet_finger.y < 236) {
+    if (about_detail == 2 && jet_finger.tap && jet_finger.y > 202 && jet_finger.y < 236) {
       const int i = (int)((jet_finger.x - 18) / 52);
       static const uint16_t CHG[] = {100, 200, 300, 400};
       if (i >= 0 && i < 4) {
@@ -2297,7 +2297,7 @@ static void about_update(float dt) {
         jet_damage(16, 194, 224, 238);
       }
     }
-    if (detail == 3 && motion_moved) jet_damage(44, 104, 200, 226);
+    if (about_detail == 3 && motion_moved) jet_damage(44, 104, 200, 226);
     if (about_version() != about_seen_ver) {
       about_seen_ver = about_version();
       jet_damage_all();
@@ -2724,6 +2724,7 @@ void setup() {
   haptics_begin();
   ir_begin();
   haptics_enabled(vibro_on);
+  JET_LOG("haptics: enabled %d\n", vibro_on ? 1 : 0);
   clock_update();
   memcpy(clock_str, fresh_clock, 5);
   memcpy(clock_old, fresh_clock, 5);
