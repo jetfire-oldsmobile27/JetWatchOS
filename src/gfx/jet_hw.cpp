@@ -81,6 +81,9 @@ bool jpmu_begin() {
   // не оставался без питания после холодного старта.
   if (pmu_r(0x96, &v, 1)) pmu_w(0x96, (uint8_t)((v & 0xE0) | 28));
   if (pmu_r(0x90, &v, 1)) pmu_w(0x90, (uint8_t)(v | 0x10));  // BLDO1 on
+  // Короткое нажатие боковой кнопки питания (PKEY) — как BOOT-кнопка.
+  pmu_set(0x41, 0x08);   // IRQ enable: PKEY short press
+  pmu_w(0x49, 0x08);     // очистить старый статус
   // АЦП батареи, поиск батареи, топливомер
   pmu_set(0x30, 0x01);
   pmu_set(0x18, 0x08);
@@ -463,6 +466,24 @@ bool jet_boot_pressed() {
   }
   last = now;
   return hit;
+}
+
+bool jet_power_pressed() {
+  static uint32_t last_poll;
+  const uint32_t now = millis();
+  if (now - last_poll < 30) return false;
+  last_poll = now;
+  uint8_t v = 0;
+  if (!pmu_r(0x49, &v, 1)) return false;
+  if (v & 0x08) {
+    pmu_w(0x49, 0x08);
+    return true;
+  }
+  return false;
+}
+
+bool jet_boot_down() {
+  return gpio_get_level((gpio_num_t)PIN_BOOT) == 0;
 }
 
 int jet_touch_samples(JetTouchSample *out, int max) {

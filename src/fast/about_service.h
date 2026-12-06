@@ -13,6 +13,8 @@ struct AboutData {
   bool batt_ok, batt_present, charging, usb;
   float ax, ay, az, g;                // акселерометр, g
   float temp_c;                       // температура чипа BMA423
+  uint8_t task_count, task_ready;     // задачи FreeRTOS
+  uint16_t stack_min;                 // минимум свободного стека, байт
   float cpu0_hist[ABOUT_HIST], cpu1_hist[ABOUT_HIST], temp_hist[ABOUT_HIST];
   int hist_n;
 };

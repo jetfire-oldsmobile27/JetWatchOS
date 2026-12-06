@@ -25,10 +25,18 @@ static void sample_cpu() {
   TaskHandle_t i0 = xTaskGetIdleTaskHandleForCPU(0);
   TaskHandle_t i1 = xTaskGetIdleTaskHandleForCPU(1);
   uint32_t idle0 = 0, idle1 = 0;
+  uint32_t stack_min = 0xFFFFFFFFu;
+  uint8_t ready = 0;
   for (UBaseType_t i = 0; i < n; i++) {
     if (s_tasks[i].xHandle == i0) idle0 = s_tasks[i].ulRunTimeCounter;
     if (s_tasks[i].xHandle == i1) idle1 = s_tasks[i].ulRunTimeCounter;
+    if (s_tasks[i].eCurrentState == eReady) ready++;
+    const uint32_t st = s_tasks[i].usStackHighWaterMark * sizeof(StackType_t);
+    if (st < stack_min) stack_min = st;
   }
+  s_d.task_count = n;
+  s_d.task_ready = ready;
+  s_d.stack_min = stack_min == 0xFFFFFFFFu ? 0 : stack_min;
   const uint64_t now = esp_timer_get_time();
   if (s_cpu_ready && now > s_prev_us) {
     const float elapsed_us = (float)(now - s_prev_us);

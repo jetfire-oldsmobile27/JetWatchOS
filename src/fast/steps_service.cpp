@@ -53,14 +53,27 @@ static void save_state() {
 
 static bool bma_io(uint8_t addr, uint8_t reg, uint8_t *buf, size_t len, bool write_reg, bool is_write) {
   if (!s_dev) return false;
+  (void)addr;
+  // BMA423 не любит длинные burst-чтения (feature config — 64 байта):
+  // читаем кусками, а запись feature config делаем одним burst.
+  const size_t CH = 16;
   if (write_reg && is_write) {
-    uint8_t tmp[64];
+    // ВАЖНО: feature config (0x5E, 64 байта) пишем одним burst. Разбиение
+    // записи ломает конфигурацию step counter.
+    uint8_t tmp[66];
     if (len > sizeof(tmp) - 1) return false;
     tmp[0] = reg;
     memcpy(tmp + 1, buf, len);
-    return i2c_master_transmit(s_dev, tmp, len + 1, 50) == ESP_OK;
+    return i2c_master_transmit(s_dev, tmp, len + 1, 100) == ESP_OK;
   }
-  if (write_reg) return i2c_master_transmit_receive(s_dev, &reg, 1, buf, len, 50) == ESP_OK;
+  if (write_reg) {
+    for (size_t off = 0; off < len; off += CH) {
+      const size_t n = len - off < CH ? len - off : CH;
+      const uint8_t r = (uint8_t)(reg + off);
+      if (i2c_master_transmit_receive(s_dev, &r, 1, buf + off, n, 50) != ESP_OK) return false;
+    }
+    return true;
+  }
   if (is_write) return i2c_master_transmit(s_dev, buf, len, 50) == ESP_OK;
   return i2c_master_receive(s_dev, buf, len, 50) == ESP_OK;
 }
@@ -91,16 +104,24 @@ bool steps_begin() {
   dc.device_address = addr;
   dc.scl_speed_hz = 400000;
   if (i2c_master_bus_add_device(bus, &dc, &s_dev) != ESP_OK) return false;
+  // После холодного старта/сбоя конфигурации BMA423 — программный сброс.
+  uint8_t rst = 0xB6;
+  bma_io(addr, 0x7E, &rst, 1, true, true);
+  delay(50);
   if (!s_bma.begin(bma_io, bma_hal)) {
     JET_LOG("steps: BMA423 init failed\n");
     return false;
   }
-  s_bma.configAccelerometer();
-  s_bma.enableAccelerometer();
-  s_bma.setStepCounterWatermark(1);
-  s_bma.enableFeature(SensorBMA423::FEATURE_STEP_CNTR, true);
-  s_bma.enablePedometer(true);
+  const bool cfg = s_bma.configAccelerometer();
+  const bool acc = s_bma.enableAccelerometer();
+  const bool ped = s_bma.enablePedometer(true);
+  s_bma.enablePedometerIRQ();
+  const bool wm = s_bma.setStepCounterWatermark(1);
+  const bool feat = s_bma.enableFeature(SensorBMA423::FEATURE_STEP_CNTR, true);
+  delay(10);
   s_raw_last = s_bma.getPedometerCounter();
+  JET_LOG("steps: init cfg=%d acc=%d ped=%d wm=%d feat=%d raw=%lu\n", cfg, acc, ped, wm, feat,
+          (unsigned long)s_raw_last);
 
   s_prefs.begin("steps", false);
   s_day = s_prefs.getInt("day", -1);
@@ -139,6 +160,7 @@ void steps_tick() {
     s_written = 0;
     save_state();  // новый день сразу в NVS, даже если шагов ещё нет
   }
+  if (delta) JET_LOG("steps: +%lu (raw %lu, today %lu)\n", (unsigned long)delta, (unsigned long)raw, (unsigned long)(s_today + delta));
   s_today += delta;
 
   if (s_today - s_written >= 20 || (delta && now - s_last_save > 60000)) {
@@ -158,8 +180,10 @@ bool steps_accel(float &ax, float &ay, float &az) {
   if (!s_ready) return false;
   int16_t x, y, z;
   if (!s_bma.getAccelerometer(x, y, z)) return false;
-  ax = x / 512.0f;
-  ay = y / 512.0f;
+  // BMA423 на плате: +x к 12 часам, +y вправо. Внутренняя система:
+  // +x вправо, +y к 12 часам (как remap() в старой прошивке).
+  ax = y / 512.0f;
+  ay = x / 512.0f;
   az = z / 512.0f;
   return true;
 }

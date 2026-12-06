@@ -98,6 +98,8 @@ extern JetFinger jet_finger;
 void jet_finger_update();
 
 bool jet_boot_pressed();  // BOOT (GPIO0) was pressed since the last call
+bool jet_boot_down();     // BOOT (GPIO0) is held now
+bool jet_power_pressed(); // short press of the AXP2101 power key
 
 // ---------------- springs / easing ----------------
 struct JetSpring {
