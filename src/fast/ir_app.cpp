@@ -142,43 +142,56 @@ static void brand_row(float a, float dy) {
 
 static void tv_grid(float a, float dy) {
   const TvBrand &b = TV_BRANDS[tv_brand];
-  for (int i = 0; i < 6; i++) {
-    const int col = i % 2, row = i / 2;
-    const float x = col ? 124 : 18;
-    const float y = 130 + row * 38 + dy;
-    const bool press = jet_finger.down && jet_finger.x > x && jet_finger.x < x + 98 &&
-                       jet_finger.y > y && jet_finger.y < y + 30;
-    jet_rrect(x, y, x + 98, y + 30, 11, press ? 0x34343C : 0x1C1C20, a);
-    const uint32_t c = i == 0 ? 0xF0A030 : 0xE8E8EE;
-    const int w = jet_text_width(jet_font_16, b.keys[i].label);
-    const float sc = w > 82 ? 82.0f / w : 1.0f;
-    jet_text(jet_font_16, b.keys[i].label, x + 49, y + 7, c, a, 1, -1, sc);
+  // Главная кнопка — крупная, вверху: палец не закрывает ИК-светодиод снизу.
+  const float py = 125 + dy;
+  const bool ppress = jet_finger.down && jet_finger.x > 24 && jet_finger.x < 216 &&
+                      jet_finger.y > py && jet_finger.y < py + 44;
+  jet_rrect(24, py, 216, py + 44, 15, ppress ? 0xFFB64A : 0xF0A030, a);
+  jet_ring(48, py + 22, 8, 2, 0.82f, 0x2B1A05, a);
+  jet_line(48, py + 14, 48, py + 22, 2, 0x2B1A05, a);
+  jet_text(jet_font_16, "Питание", 136, py + 12, 0x2B1A05, a, 1, -1);
+
+  // Остальные клавиши — крупные, двумя рядами; отправка идёт после отпускания.
+  static const float X[5] = {14, 89, 164, 14, 126};
+  static const float Y[5] = {178, 178, 178, 210, 210};
+  static const float Wt[5] = {62, 62, 62, 96, 96};
+  for (int j = 0; j < 5; j++) {
+    const int i = j + 1;
+    const float x = X[j], y = Y[j] + dy, w = Wt[j];
+    const bool press = jet_finger.down && jet_finger.x > x && jet_finger.x < x + w &&
+                       jet_finger.y > y && jet_finger.y < y + 28;
+    jet_rrect(x, y, x + w, y + 28, 10, press ? 0x34343C : 0x1C1C20, a);
+    const int tw = jet_text_width(jet_font_12, b.keys[i].label);
+    const float sc = tw > w - 8 ? (w - 8) / (float)tw : 1.0f;
+    jet_text(jet_font_12, b.keys[i].label, x + w / 2, y + 7, 0xE8E8EE, a, 1, -1, sc);
   }
 }
 
 static void ac_panel(float a, float dy) {
   const uint32_t pc = col_now(pwr_col);
-  jet_rrect(44, 130 + dy, 196, 162 + dy, 15, pc, a);
-  jet_text(jet_font_16, ac_power ? "Включён" : "Выключен", 120, 138 + dy, 0x101014, a, 1, -1);
+  // Крупная кнопка питания вверху.
+  jet_rrect(24, 124 + dy, 216, 168 + dy, 16, pc, a);
+  jet_text(jet_font_16, ac_power ? "Включён" : "Выключен", 120, 136 + dy, 0x101014, a, 1, -1);
 
-  jet_circle(48, 184 + dy, 18, 0x222227, a);
-  jet_line(42, 184 + dy, 54, 184 + dy, 2, 0xE8E8EE, a);
-  jet_circle(192, 184 + dy, 18, 0x222227, a);
-  jet_line(186, 184 + dy, 198, 184 + dy, 2, 0xE8E8EE, a);
-  jet_line(192, 178 + dy, 192, 190 + dy, 2, 0xE8E8EE, a);
+  // Температура — крупно, по центру.
+  jet_circle(48, 192 + dy, 18, 0x222227, a);
+  jet_line(42, 192 + dy, 54, 192 + dy, 2, 0xE8E8EE, a);
+  jet_circle(192, 192 + dy, 18, 0x222227, a);
+  jet_line(186, 192 + dy, 198, 192 + dy, 2, 0xE8E8EE, a);
+  jet_line(192, 186 + dy, 192, 198 + dy, 2, 0xE8E8EE, a);
   char t[8];
   snprintf(t, sizeof(t), "%d°", ac_temp);
-  mid_text(jet_font_40, t, 120, 184 + dy, 0xFFF8EE, a, -1);
+  mid_text(jet_font_40, t, 120, 192 + dy, 0xFFF8EE, a, -1);
 
   const uint32_t mc = col_now(mode_col);
   const uint32_t fc = col_now(fan_col);
-  jet_rrect(18, 214 + dy, 116, 236 + dy, 10, mc, a);
-  jet_rrect(124, 214 + dy, 222, 236 + dy, 10, fc, a);
+  jet_rrect(18, 210 + dy, 116, 236 + dy, 11, mc, a);
+  jet_rrect(124, 210 + dy, 222, 236 + dy, 11, fc, a);
   for (int i = 0; i < 5; i++) {
-    if (ac_mode == MODE_ST[i]) jet_text(jet_font_12, MODE_NAMES[i], 67, 218 + dy, 0x101014, a, 1, -1);
+    if (ac_mode == MODE_ST[i]) jet_text(jet_font_12, MODE_NAMES[i], 67, 215 + dy, 0x101014, a, 1, -1);
   }
   for (int i = 0; i < 4; i++) {
-    if (ac_fan == FAN_ST[i]) jet_text(jet_font_12, FAN_NAMES[i], 173, 218 + dy, 0x101014, a, 1, -1);
+    if (ac_fan == FAN_ST[i]) jet_text(jet_font_12, FAN_NAMES[i], 173, 215 + dy, 0x101014, a, 1, -1);
   }
 }
 
@@ -249,38 +262,45 @@ void ir_app_update(float dt) {
 
   if (tab == 0) {
     const TvBrand &b = TV_BRANDS[tv_brand];
-    for (int i = 0; i < 6; i++) {
-      const int col = i % 2, row = i / 2;
-      const float bx = col ? 124 : 18;
-      const float by = 130 + row * 38;
-      if (x > bx && x < bx + 98 && y > by && y < by + 30) {
+    if (x > 24 && x < 216 && y > 125 && y < 170) {
+      ir_send_tv(b.keys[0].proto, b.keys[0].code, b.keys[0].bits);
+      haptics_click();
+      jet_damage(20, 122, 220, 174);
+      return;
+    }
+    static const float X[5] = {14, 89, 164, 14, 126};
+    static const float Y[5] = {178, 178, 178, 210, 210};
+    static const float Wt[5] = {62, 62, 62, 96, 96};
+    for (int j = 0; j < 5; j++) {
+      const int i = j + 1;
+      if (x > X[j] && x < X[j] + Wt[j] && y > Y[j] && y < Y[j] + 28) {
         ir_send_tv(b.keys[i].proto, b.keys[i].code, b.keys[i].bits);
         haptics_click();
-        jet_damage(16, 128, 224, 238);
+        jet_damage(12, 174, 228, 238);
         return;
       }
     }
     return;
   }
 
-  if (y > 128 && y < 164) {
+  if (y > 122 && y < 170) {
     ac_power = !ac_power;
     set_col(pwr_col, ac_power ? IRS_ON : IRS_OFF);
     send_ac();
     haptics_click();
-    jet_damage(40, 126, 200, 166);
+    jet_damage(20, 120, 220, 174);
     return;
   }
-  if (y > 166 && y < 204) {
+  if (y > 170 && y < 206) {
     if (x < 68) ac_temp = ac_temp > 16 ? ac_temp - 1 : 16;
     else if (x > 172) ac_temp = ac_temp < 30 ? ac_temp + 1 : 30;
     else return;
     send_ac();
     haptics_tick();
-    jet_damage(16, 164, 224, 206);
+    jet_damage(16, 170, 224, 210);
     return;
   }
-  if (y > 208 && y < 238) {
+  if (y > 206 && y < 238) {
     if (x < 120) {
       int m = 0;
       for (int i = 0; i < 5; i++) if (ac_mode == MODE_ST[i]) m = i;
@@ -298,4 +318,5 @@ void ir_app_update(float dt) {
     haptics_click();
     jet_damage(16, 206, 224, 238);
   }
+
 }

@@ -35,6 +35,9 @@ static void ir_task(void *) {
   for (;;) {
     IrCmd c;
     if (xQueueReceive(s_q, &c, portMAX_DELAY) != pdTRUE) continue;
+    // Отправляем после короткой паузы: палец уже оторван от экрана и не
+    // перекрывает ИК-светодиод под панелью.
+    vTaskDelay(pdMS_TO_TICKS(180));
     if (c.kind == 0) {
       const bool ok = tx.send((decode_type_t)c.proto, c.code, c.bits);
       JET_LOG("ir: tv proto=%u bits=%u ok=%d\n", c.proto, c.bits, ok ? 1 : 0);
