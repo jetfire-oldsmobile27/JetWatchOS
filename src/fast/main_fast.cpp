@@ -174,6 +174,7 @@ static char clock_old[8] = "00:00";
 static bool clock_scramble;
 static uint32_t scramble_at;
 static uint32_t last_scramble;
+static bool scramble_swallow_touch;
 static char fresh_clock[8] = "00:00";
 static bool date_dirty;
 
@@ -247,31 +248,38 @@ static void time_box_damage() {
 static void draw_clock(float a, float dy) {
   const float top = time_top() + dy;
   char txt[2] = {0, 0};
-  char show[6];
-  memcpy(show, clock_str, 6);
-  int step = 0;
-  if (clock_scramble) {
-    step = (int)((jet_ms() - scramble_at) / 80);
-    if (step > 9) step = 9;
-    for (int i = 0; i < 5; i++) {
-      if (i == 2) continue;
-      if (show[i] >= '0' && show[i] <= '9') show[i] = (char)('0' + (show[i] - '0' + step) % 10);
-    }
-  }
   const float e = roll_anim ? jet_ease_out(roll_t) : 1;
+  // Перебор для «потряхивания»: цифры едут вертикально, как при смене минуты,
+  // а не щёлкают. 800 мс = 10 шагов по 80 мс, затем возврат к реальному времени.
+  int scr_step = 0;
+  float scr_frac = 0;
+  if (clock_scramble) {
+    const uint32_t el = jet_ms() - scramble_at;
+    scr_step = (int)(el / 80);
+    if (scr_step > 10) scr_step = 10;
+    scr_frac = jet_ease_in_out((el % 80) / 80.0f);
+  }
   for (int i = 0; i < 5; i++) {
     const float x = cell_x(i), w = cell_w(i);
-    const char cur = clock_scramble ? show[i] : clock_str[i];
+    const char actual = clock_str[i];
     const char old = clock_old[i];
     if (a <= 0) break;
     jet_clip((int)x - 2, (int)top - 2, (int)(x + w) + 2, (int)(top + 70));
-    if (clock_scramble || !roll_anim || cur == old) {
+    if (clock_scramble && i != 2 && actual >= '0' && actual <= '9') {
+      const int k = scr_step % 10;
+      const char cur = (char)('0' + (actual - '0' + k) % 10);
+      const char nxt = (char)('0' + (actual - '0' + k + 1) % 10);
       txt[0] = cur;
+      jet_text(jet_font_60, txt, x + w * 0.5f, top - scr_frac * 52.0f, C_TEXT, a * (1 - scr_frac), 1);
+      txt[0] = nxt;
+      jet_text(jet_font_60, txt, x + w * 0.5f, top + (1 - scr_frac) * 52.0f, C_TEXT, a * scr_frac, 1);
+    } else if (!roll_anim || actual == old) {
+      txt[0] = actual;
       jet_text(jet_font_60, txt, x + w * 0.5f, top, C_TEXT, a, 1, 0);
     } else {
       txt[0] = old;
       jet_text(jet_font_60, txt, x + w * 0.5f, top - e * 52.0f, C_TEXT, a * (1 - e), 1);
-      txt[0] = cur;
+      txt[0] = actual;
       jet_text(jet_font_60, txt, x + w * 0.5f, top + (1 - e) * 52.0f, C_TEXT, a * e, 1);
     }
   }
@@ -1936,12 +1944,26 @@ static void face_update() {
     clock_scramble = false;
     time_box_damage();   // вернуть реальное время, а не последний кадр перебора
   }
-  if (!clock_scramble && jet_ms() - last_scramble >= 10000) {
+  if (!clock_scramble && jet_ms() - last_scramble >= 30000) {
     clock_scramble = true;
     scramble_at = jet_ms();
     last_scramble = scramble_at;
+    scramble_swallow_touch = false;
   }
-  if (clock_scramble) time_box_damage();
+  if (clock_scramble) {
+    time_box_damage();
+    // Приоритет анимации: любые касания во время перебора не должны открывать
+    // приложения, скроллить или запускать свайп. Держим «глушение» до отпускания.
+    if (jet_finger.down || jet_finger.pressed || jet_finger.tap) scramble_swallow_touch = true;
+    return;
+  }
+  if (scramble_swallow_touch) {
+    if (!jet_touch_present() && !jet_finger.down) {
+      scramble_swallow_touch = false;
+      return;  // отпускание пальца после анимации не становится кликом
+    }
+    return;
+  }
   static bool face_hsw;
   if (jet_finger.pressed) face_hsw = false;
   if (jet_finger.dragging && jet_finger.horiz) face_hsw = true;
