@@ -5,6 +5,8 @@
 bool steps_begin();        // при старте: датчик + загрузка из NVS
 void steps_tick();         // из loop(): раз в 500 мс читает счётчик
 uint32_t steps_today();
+bool steps_accel(float &ax, float &ay, float &az);
+float steps_temperature();
 uint32_t steps_raw();  // сырой счётчик BMA423 (для отладки)
 void steps_set_today(uint32_t n);  // шаги с телефона (BLE steps_set)
 void steps_clear_all();            // отладка: стереть сегодня и историю

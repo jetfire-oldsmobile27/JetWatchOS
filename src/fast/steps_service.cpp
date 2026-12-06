@@ -154,6 +154,21 @@ uint32_t steps_raw() {
   return s_ready ? s_bma.getPedometerCounter() : 0;
 }
 
+bool steps_accel(float &ax, float &ay, float &az) {
+  if (!s_ready) return false;
+  int16_t x, y, z;
+  if (!s_bma.getAccelerometer(x, y, z)) return false;
+  ax = x / 512.0f;
+  ay = y / 512.0f;
+  az = z / 512.0f;
+  return true;
+}
+
+float steps_temperature() {
+  if (!s_ready) return 0;
+  return s_bma.getTemperature(SensorBMA423::TEMP_DEG);
+}
+
 void steps_clear_all() {
   if (!s_ready) return;
   s_today = 0;
