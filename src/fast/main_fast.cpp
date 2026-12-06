@@ -1932,7 +1932,10 @@ static void face_update() {
   last_sec = now_tm.tm_sec;
 
   if (!last_scramble) last_scramble = jet_ms();
-  if (clock_scramble && jet_ms() - scramble_at >= 800) clock_scramble = false;
+  if (clock_scramble && jet_ms() - scramble_at >= 800) {
+    clock_scramble = false;
+    time_box_damage();   // вернуть реальное время, а не последний кадр перебора
+  }
   if (!clock_scramble && jet_ms() - last_scramble >= 10000) {
     clock_scramble = true;
     scramble_at = jet_ms();
