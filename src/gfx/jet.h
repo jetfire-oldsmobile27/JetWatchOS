@@ -58,6 +58,8 @@ void jet_mask(const JetMask &m, float x, float y, uint32_t rgb, float alpha = 1,
               float scale = 1);
 // Картинка RGB565 (родной порядок, как в памяти телефона), с масштабом
 void jet_image565(int x, int y, int w, int h, const uint16_t *src, int sw, int sh, float alpha = 1);
+// Картинка, вписанная в круг радиуса r (границы круга — по краям квадрата изображения).
+void jet_image565_circle(float cx, float cy, float r, const uint16_t *src, int sw, int sh, float alpha = 1);
 // Снимок готового кадра / блит без преобразования цвета (для переходов)
 void jet_snapshot(uint16_t *dst);
 void jet_blit_display(int x, int y, const uint16_t *src, int w, int h, float alpha = 1);

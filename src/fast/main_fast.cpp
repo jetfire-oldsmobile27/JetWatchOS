@@ -19,6 +19,8 @@
 #include "ir_app.h"
 #include "ir_service.h"
 #include "wifi_service.h"
+#include "boot_image.h"
+#include <FFat.h>
 #include <Preferences.h>
 #include <esp_heap_caps.h>
 #include <ctype.h>
@@ -550,6 +552,8 @@ static uint16_t disp_timeout_s = 30;
 static bool sound_on = true;
 static bool vibro_on = true;
 static bool sw_steps_on = false;
+static uint32_t splash_until = 0xFFFFFFFE;
+static char splash_flash_str[40] = "постоянная память: …";
 static uint32_t last_activity;
 static bool swallow_touch;
 static uint32_t off_at_ms;
@@ -1745,7 +1749,19 @@ static float trans_dy(int from, int to, float p) {
   return slide_from_bottom(from, to) ? d : -d;
 }
 
+static void draw_splash(float a) {
+  jet_clear(0, 0, JET_W - 1, JET_H - 1, C_BG);
+  // картинка в круге (границы круга по краям 128x128)
+  jet_image565_circle(120, 88, 64, BOOT_IMG, BOOT_IMG_W, BOOT_IMG_H, a);
+  jet_text(jet_font_24, "JetWatchOS", 120, 166, C_TEXT, a, 1, -1);
+  jet_text(jet_font_12, splash_flash_str, 120, 196, C_TEXT3, a, 1, -1);
+}
+
 static void draw() {
+  if (jet_ms() < splash_until) {
+    draw_splash(1);
+    return;
+  }
   if (alarm_ringing()) {
     draw_alarm_ring();
     return;
@@ -2962,6 +2978,22 @@ void setup() {
   wifi_app_begin();
   haptics_enabled(vibro_on);
   JET_LOG("haptics: enabled %d\n", vibro_on ? 1 : 0);
+  // Заставка: показать 5 секунд, в начале — вибрация 1 секунда.
+  {
+    uint32_t free_kb = 0;
+    bool fs_ok = false;
+    if (FFat.begin(true, "/ffat", 10, "ffat")) {
+      const uint64_t total = FFat.totalBytes();
+      const uint64_t used = FFat.usedBytes();
+      free_kb = (uint32_t)((total - used) / 1024);
+      fs_ok = true;
+      FFat.end();
+    }
+    if (fs_ok) snprintf(splash_flash_str, sizeof(splash_flash_str), "постоянная память: %u КБ свободно", (unsigned)free_kb);
+    else snprintf(splash_flash_str, sizeof(splash_flash_str), "постоянная память: —");
+    splash_until = jet_ms() + 5000;
+    haptics_splash();
+  }
   clock_update();
   memcpy(clock_str, fresh_clock, 5);
   memcpy(clock_old, fresh_clock, 5);

@@ -342,6 +342,34 @@ void jet_image565(int x, int y, int w, int h, const uint16_t *src, int sw, int s
   }
 }
 
+
+void jet_image565_circle(float cx, float cy, float r, const uint16_t *src, int sw, int sh, float alpha) {
+  if (!src || sw <= 0 || sh <= 0 || r <= 0) return;
+  const Paint P = paint(0xFFFFFF, alpha);
+  const float rr = r * r;
+  const int xa = (int)floorf(cx - r), xb = (int)ceilf(cx + r);
+  const int ya = (int)floorf(cy - r), yb = (int)ceilf(cy + r);
+  for (int j = ya; j <= yb; j++) {
+    if (j < 0 || j >= JET_H) continue;
+    int cx0, cx1;
+    if (!clip_row(j, cx0, cx1)) continue;
+    const int sy = (int)((j - cy + r) * (sh - 1) / (2.0f * r));
+    if (sy < 0 || sy >= sh) continue;
+    uint16_t *row = jfb + j * JET_W;
+    const float dy = j - cy;
+    for (int i = xa; i <= xb; i++) {
+      if (i < cx0 || i > cx1) continue;
+      const float dx = i - cx;
+      if (dx * dx + dy * dy > rr) continue;
+      const int sx = (int)((i - cx + r) * (sw - 1) / (2.0f * r));
+      if (sx < 0 || sx >= sw) continue;
+      const uint16_t c = __builtin_bswap16(src[sy * sw + sx]);
+      if (P.A >= 256) row[i] = c;
+      else blend_px(row + i, P, P.A);
+    }
+  }
+}
+
 void jet_triangle(float x0, float y0, float x1, float y1, float x2, float y2, uint32_t rgb, float alpha) {
   const Paint P = paint(rgb, alpha);
   if (!P.A) return;

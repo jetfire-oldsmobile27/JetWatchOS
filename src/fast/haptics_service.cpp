@@ -108,6 +108,30 @@ void haptics_timer_alert() {
   }
 }
 
+static void splash_pattern_task(void *) {
+  s_drv.setMode(SensorDRV2605::MODE_REALTIME);
+  s_drv.setRealtimeValue(255);
+  vTaskDelay(pdMS_TO_TICKS(1000));
+  s_drv.setRealtimeValue(0);
+  s_drv.setMode(SensorDRV2605::MODE_INTTRIG);
+  s_drv.setWaveform(0, 1);
+  s_drv.setWaveform(1, 0);
+  s_pattern_running = false;
+  s_pattern_task = nullptr;
+  vTaskDelete(nullptr);
+}
+
+void haptics_splash() {
+  if (!s_ok || !s_enabled || s_pattern_running) return;
+  s_pattern_running = true;
+  BaseType_t ok = xTaskCreatePinnedToCore(splash_pattern_task, "haptics_splash", 3072,
+                                           nullptr, 4, &s_pattern_task, 0);
+  if (ok != pdPASS) {
+    s_pattern_running = false;
+    s_pattern_task = nullptr;
+  }
+}
+
 void haptics_click() {
   play(4);  // Sharp Click 100%
 }
