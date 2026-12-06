@@ -127,14 +127,17 @@ bool steps_begin() {
   dc.device_address = addr;
   dc.scl_speed_hz = 400000;
   if (i2c_master_bus_add_device(bus, &dc, &s_dev) != ESP_OK) return false;
-  // После холодного старта/сбоя конфигурации BMA423 — программный сброс.
-  uint8_t rst = 0xB6;
-  bma_io(addr, 0x7E, &rst, 1, true, true);
-  delay(50);
+  // ВАЖНО: без программного сброса. Софт-ресет запускает в BMA423 чтение NVM,
+  // во время которого все записи (включая 6 КБ feature-config) отбрасываются.
+  // Старая прошивка полагалась на состояние после включения питания.
   if (!s_bma.begin(bma_io, bma_hal)) {
     JET_LOG("steps: BMA423 init failed\n");
     return false;
   }
+  uint8_t istat = 0;
+  bma_io(addr, 0x2A, &istat, 1, true, false);
+  JET_LOG("steps: internal_stat=0x%02X (%s)\n", istat,
+          istat == 0x01 ? "ASIC_INITIALIZED" : "NOT initialized");
   // Максимально повторяем последовательность старой прошивки (LilyGoLib),
   // но перед каждым доступом к feature-config ставим окно 0x5B/0x5C в 0.
   s_bma.setRemapAxes(SensorBMA423::REMAP_BOTTOM_LAYER_TOP_RIGHT_CORNER);

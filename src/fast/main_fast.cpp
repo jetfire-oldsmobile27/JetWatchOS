@@ -98,6 +98,8 @@ static float swipe_x, swipe_x0;
 static int swipe_target, swipe_saved_detail;
 static int trans_from, trans_to;
 static float trans_t;
+static int trans_enter_dir;   // 0 = вертикально; -1 въезд справа; +1 въезд слева
+static int trans_h_sign = 1;  // знак горизонтального сдвига старого снимка
 #define TRANS_DUR 0.26f
 
 static void flashlight_leave();
@@ -107,6 +109,18 @@ static void go(int to) {
   if (screen == SC_FLASHLIGHT && to != SC_FLASHLIGHT) flashlight_leave();
   if (screen == SC_DETAIL && to != SC_DETAIL && wifi_app_state() != WIFI_APP_OFF) wifi_app_leave();
   trans_horizontal = false;
+  trans_h_sign = 1;
+  if (trans_enter_dir != 0) {
+    // Горизонтальный въезд карточки: старый экран уезжает, новый приезжает
+    // с той же стороны, куда свайпал палец.
+    if (!trans_snap) trans_snap = (uint16_t *)heap_caps_malloc((size_t)JET_W * JET_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (trans_snap) {
+      jet_snapshot(trans_snap);
+      trans_horizontal = true;
+      trans_h_sign = trans_enter_dir;
+    }
+  }
+  trans_enter_dir = 0;
   JET_LOG("go %d -> %d (app %d)\n", screen, to, detail_app);
   trans_active = true;
   trans_from = screen;
@@ -1750,7 +1764,7 @@ static void draw() {
   if (trans_horizontal && trans_snap) {
     const float p = jet_ease_in_out(trans_t / TRANS_DUR);
     draw_screen(trans_to, 1, 0);
-    jet_blit_display((int)(p * JET_W), 0, trans_snap, JET_W, JET_H);
+    jet_blit_display((int)(trans_h_sign * p * JET_W), 0, trans_snap, JET_W, JET_H);
     return;
   }
   if (trans_exit_right && trans_snap) {
@@ -1787,8 +1801,9 @@ static void pl_goto(int i) {
   pl_marq_track = -1;
 }
 
-static void open_app(int i, int origin = SC_LIST) {
+static void open_app(int i, int origin = SC_LIST, int enter_dir = 0) {
   detail_back = origin;
+  trans_enter_dir = enter_dir;
   if (screen == SC_DETAIL && i != APP_PC && wifi_app_state() != WIFI_APP_OFF) wifi_app_leave();
   if (i == 0) {
     ui_back();
@@ -1837,8 +1852,8 @@ static void face_update() {
     const float dx = jet_finger.x - jet_finger.x0;
     const float dyy = jet_finger.y - jet_finger.y0;
     if (fabsf(dx) > 55 && fabsf(dyy) < 45) {
-      if (dx < 0) open_app(APP_STEPS, SC_FACE);
-      else open_app(APP_MUSIC, SC_FACE);
+      if (dx < 0) open_app(APP_STEPS, SC_FACE, -1);   // свайп влево — въезд справа
+      else open_app(APP_MUSIC, SC_FACE, +1);          // свайп вправо — въезд слева
       return;
     }
   }
@@ -1916,6 +1931,8 @@ static void list_update(float dt) {
   if (jet_finger.tap) {
     const float mdx = fabsf(jet_finger.x - jet_finger.x0), mdy = fabsf(jet_finger.y - jet_finger.y0);
     if ((int32_t)(jet_ms() - list_tap_guard) < 0 || mdx > 8 || mdy > 12) return;
+    // Левая часть плитки (иконка) — только скролл; открытие — по правой части.
+    if (jet_finger.x < 62) return;
     const int i = list_hit(jet_finger.y);
     if (i >= 0) open_app(i);
   }
@@ -3083,6 +3100,11 @@ static void serial_cmd() {
         break;
       case 'k':
         JET_LOG("steps: today %lu raw %lu\n", (unsigned long)steps_today(), (unsigned long)steps_raw());
+        break;
+      case 'z':
+        sw_steps_on = !sw_steps_on;
+        steps_sw_enabled(sw_steps_on);
+        save_ui();
         break;
       case 'b':
         if (ble_ui_state() == BLE_UI_OFF) ble_ui_pair();
