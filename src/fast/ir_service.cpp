@@ -29,18 +29,21 @@ static void ir_task(void *) {
   IRsend tx(IR_PIN);
   IRac ac(IR_PIN, false, true);
   tx.begin();
+  JET_LOG("ir: task ready, pin %d\n", IR_PIN);
   static const stdAc::opmode_t modes[5] = {stdAc::opmode_t::kCool, stdAc::opmode_t::kHeat, stdAc::opmode_t::kDry, stdAc::opmode_t::kFan, stdAc::opmode_t::kAuto};
   static const stdAc::fanspeed_t fans[4] = {stdAc::fanspeed_t::kLow, stdAc::fanspeed_t::kMedium, stdAc::fanspeed_t::kHigh, stdAc::fanspeed_t::kAuto};
   for (;;) {
     IrCmd c;
     if (xQueueReceive(s_q, &c, portMAX_DELAY) != pdTRUE) continue;
     if (c.kind == 0) {
-      tx.send((decode_type_t)c.proto, c.code, c.bits);
+      const bool ok = tx.send((decode_type_t)c.proto, c.code, c.bits);
+      JET_LOG("ir: tv proto=%u bits=%u ok=%d\n", c.proto, c.bits, ok ? 1 : 0);
     } else {
       const int m = c.mode < 5 ? c.mode : 0;
       const int f = c.fan < 4 ? c.fan : 0;
-      ac.sendAc((decode_type_t)c.proto, -1, c.power, c.power ? modes[m] : stdAc::opmode_t::kOff, (float)c.temp,
+      const bool ok = ac.sendAc((decode_type_t)c.proto, -1, c.power, c.power ? modes[m] : stdAc::opmode_t::kOff, (float)c.temp,
                 true, fans[f], stdAc::swingv_t::kOff, stdAc::swingh_t::kOff, false, false, false, false, false, false, false, -1);
+      JET_LOG("ir: ac proto=%u ok=%d\n", c.proto, ok ? 1 : 0);
     }
   }
 }
@@ -61,6 +64,11 @@ void ir_send_tv(uint8_t proto, uint64_t code, uint16_t bits) {
   c.code = code;
   c.bits = bits;
   xQueueSend(s_q, &c, 0);
+}
+
+void ir_test_tv() {
+  ir_send_tv((uint8_t)decode_type_t::NEC, 0xE0E040BF, 32);
+  ir_send_tv((uint8_t)decode_type_t::NEC, 0xE0E040BF, 32);
 }
 
 void ir_send_ac(uint8_t proto, bool power, int temp, int mode, int fan) {

@@ -2803,6 +2803,9 @@ static void serial_cmd() {
       case 'r':
         open_app(APP_IR);
         break;
+      case 'J':
+        ir_test_tv();
+        break;
       case 'E':
         open_app(APP_IR);
         ir_app_set_tab(1);
