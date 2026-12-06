@@ -118,10 +118,11 @@ static void go(int to) {
 
 
 static int about_detail = -1;  // -1 — сетка About, иначе открытая карточка
+static int detail_back = SC_LIST;  // куда возвращается открытое приложение
 
 // Единая карта возврата: куда уходит текущая карточка.
 static int back_screen_target() {
-  if (screen == SC_DETAIL) return SC_LIST;
+  if (screen == SC_DETAIL) return detail_back;
   if (screen == SC_LIST) return SC_FACE;
   if (screen == SC_ABOUT) return SC_LIST;
   if (screen == SC_FLASHLIGHT) return SC_LIST;
@@ -534,6 +535,7 @@ static uint16_t charge_ma = 200;
 static uint16_t disp_timeout_s = 30;
 static bool sound_on = true;
 static bool vibro_on = true;
+static bool sw_steps_on = true;
 static uint32_t last_activity;
 static bool swallow_touch;
 static uint32_t off_at_ms;
@@ -572,6 +574,7 @@ static void save_ui() {
   ui_prefs.putUShort("timeout", disp_timeout_s);
   ui_prefs.putBool("sound", sound_on);
   ui_prefs.putBool("vib", vibro_on);
+  ui_prefs.putBool("swstep", sw_steps_on);
   ui_prefs.putUShort("chg", charge_ma);
 }
 
@@ -930,11 +933,13 @@ static void draw_detail_settings(float a, float dy) {
   jet_text(jet_font_16, "Экран", 30, 118 + dy, C_TEXT, a, 0, 0);
   jet_text(jet_font_16, timeout_text(disp_timeout_s), 210, 118 + dy, C_TEXT2, a, 2, 0);
 
-  jet_text(jet_font_16, "Звук касаний", 30, 152 + dy, C_TEXT, a, 0, 0);
-  draw_switch(180, 140 + dy, sound_on, a);
-  jet_text(jet_font_16, "Вибрация", 30, 186 + dy, C_TEXT, a, 0, 0);
-  draw_switch(180, 174 + dy, vibro_on, a);
-
+  jet_text(jet_font_16, "Звук касаний", 30, 150 + dy, C_TEXT, a, 0, 0);
+  draw_switch(180, 138 + dy, sound_on, a);
+  jet_text(jet_font_16, "Вибрация", 30, 180 + dy, C_TEXT, a, 0, 0);
+  draw_switch(180, 168 + dy, vibro_on, a);
+  jet_text(jet_font_16, "Шагомер", 30, 204 + dy, C_TEXT, a, 0, 0);
+  jet_text(jet_font_12, "программный", 30, 224 + dy, C_TEXT2, a, 0, 0);
+  draw_switch(180, 202 + dy, sw_steps_on, a);
 }
 
 static void draw_detail_timer(float a, float dy) {
@@ -1782,7 +1787,8 @@ static void pl_goto(int i) {
   pl_marq_track = -1;
 }
 
-static void open_app(int i) {
+static void open_app(int i, int origin = SC_LIST) {
+  detail_back = origin;
   if (screen == SC_DETAIL && i != APP_PC && wifi_app_state() != WIFI_APP_OFF) wifi_app_leave();
   if (i == 0) {
     ui_back();
@@ -1823,6 +1829,19 @@ static void face_update() {
   }
   last_sec = now_tm.tm_sec;
 
+  static bool face_hsw;
+  if (jet_finger.pressed) face_hsw = false;
+  if (jet_finger.dragging && jet_finger.horiz) face_hsw = true;
+  if (jet_finger.released && face_hsw) {
+    face_hsw = false;
+    const float dx = jet_finger.x - jet_finger.x0;
+    const float dyy = jet_finger.y - jet_finger.y0;
+    if (fabsf(dx) > 55 && fabsf(dyy) < 45) {
+      if (dx < 0) open_app(APP_STEPS, SC_FACE);
+      else open_app(APP_MUSIC, SC_FACE);
+      return;
+    }
+  }
   if (jet_finger.tap) {
     go(SC_LIST);
     return;
@@ -1930,17 +1949,23 @@ static void detail_update(float dt) {
         disp_timeout_s = TIMEOUTS[timeout_idx];
         save_ui();
         jet_damage(20, 104, 220, 142);
-      } else if (x > 168 && x < 232 && y > 126 && y < 160) {
+      } else if (x > 168 && x < 232 && y > 124 && y < 158) {
         sound_on = !sound_on;
         save_ui();
-        jet_damage(168, 126, 232, 162);
-      } else if (x > 168 && x < 232 && y > 162 && y < 198) {
+        jet_damage(168, 124, 232, 160);
+      } else if (x > 168 && x < 232 && y > 158 && y < 194) {
         vibro_on = !vibro_on;
         haptics_enabled(vibro_on);
-  JET_LOG("haptics: enabled %d\n", vibro_on ? 1 : 0);
+        JET_LOG("haptics: enabled %d\n", vibro_on ? 1 : 0);
         if (vibro_on) haptics_click();
         save_ui();
-        jet_damage(168, 162, 232, 200);
+        jet_damage(168, 158, 232, 194);
+      } else if (x > 168 && x < 232 && y > 194 && y < 238) {
+        sw_steps_on = !sw_steps_on;
+        steps_sw_enabled(sw_steps_on);
+        if (vibro_on) haptics_click();
+        save_ui();
+        jet_damage(0, 194, 239, 239);
       }
     }
     if (jet_finger.released) save_ui();
@@ -2888,6 +2913,7 @@ void setup() {
   disp_timeout_s = ui_prefs.getUShort("timeout", 30);
   sound_on = ui_prefs.getBool("sound", true);
   vibro_on = ui_prefs.getBool("vib", true);
+  sw_steps_on = ui_prefs.getBool("swstep", true);
   charge_ma = ui_prefs.getUShort("chg", 200);
   if (charge_ma != 100 && charge_ma != 200 && charge_ma != 300 && charge_ma != 400) charge_ma = 200;
   for (int i = 0; i < 4; i++) if (TIMEOUTS[i] == disp_timeout_s) timeout_idx = i;
@@ -2905,6 +2931,7 @@ void setup() {
   JET_LOG("pmu: charge current %u mA\n", (unsigned)charge_ma);
   time_init();
   steps_begin();
+  steps_sw_enabled(sw_steps_on);
   about_begin();
   alarm_begin();
   haptics_begin();

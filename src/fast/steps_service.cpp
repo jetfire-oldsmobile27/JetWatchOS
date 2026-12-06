@@ -20,6 +20,8 @@ static int32_t s_day = -1;
 static uint32_t s_last_poll;
 static uint32_t s_last_save;
 static bool s_hw_seen;
+static bool s_sw_enabled = true;
+static bool s_sw_armed = true;
 static bool s_sw_init;
 static uint32_t s_sw_last_ms, s_sw_last_step;
 static float s_sw_g, s_sw_prev;
@@ -207,7 +209,7 @@ void steps_tick() {
 }
 
 void steps_sw_tick() {
-  if (!s_ready || s_hw_seen) return;
+  if (!s_ready || s_hw_seen || !s_sw_enabled) return;
   const uint32_t now = millis();
   if (now - s_sw_last_ms < 20) return;
   s_sw_last_ms = now;
@@ -218,14 +220,18 @@ void steps_sw_tick() {
     s_sw_init = true;
     s_sw_g = m;
     s_sw_prev = 0;
+    s_sw_armed = true;
     return;
   }
   const float d = m - s_sw_g;
   // Медленно следим за гравитацией; шаг — передний фронт импульса > 0.055 g.
   s_sw_g += d * 0.02f;
-  const float TH = 0.055f;
-  if (d > TH && s_sw_prev <= TH && now - s_sw_last_step > 280) {
+  const float TH = 0.060f;
+  // Один шаг — полный цикл: передний фронт вверх, затем возврат вниз.
+  if (!s_sw_armed && d < -0.020f) s_sw_armed = true;
+  if (s_sw_armed && d > TH && s_sw_prev <= TH && now - s_sw_last_step > 280) {
     s_sw_last_step = now;
+    s_sw_armed = false;
     ++s_today;
     JET_LOG("steps: sw +1 (d=%.3f today=%lu)\n", d, (unsigned long)s_today);
     if (s_today - s_written >= 20 || now - s_last_save > 60000) save_state();
@@ -300,4 +306,16 @@ int steps_history(int32_t *day_keys, uint32_t *counts, int max) {
     n++;
   }
   return n;
+}
+
+void steps_sw_enabled(bool on) {
+  s_sw_enabled = on;
+  s_sw_init = false;
+  s_sw_armed = true;
+  s_sw_prev = 0;
+  JET_LOG("steps: software %s\n", on ? "on" : "off");
+}
+
+bool steps_sw_is_enabled() {
+  return s_sw_enabled;
 }

@@ -5,6 +5,8 @@
 bool steps_begin();        // при старте: датчик + загрузка из NVS
 void steps_tick();         // из loop(): раз в 500 мс читает счётчик
 void steps_sw_tick();      // программный детектор по акселерометру (fallback)
+void steps_sw_enabled(bool on);
+bool steps_sw_is_enabled();
 uint32_t steps_today();
 bool steps_accel(float &ax, float &ay, float &az);
 float steps_temperature();
