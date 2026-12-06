@@ -66,14 +66,7 @@ static bool bma_io(uint8_t addr, uint8_t reg, uint8_t *buf, size_t len, bool wri
     memcpy(tmp + 1, buf, len);
     return i2c_master_transmit(s_dev, tmp, len + 1, 100) == ESP_OK;
   }
-  if (write_reg) {
-    for (size_t off = 0; off < len; off += CH) {
-      const size_t n = len - off < CH ? len - off : CH;
-      const uint8_t r = (uint8_t)(reg + off);
-      if (i2c_master_transmit_receive(s_dev, &r, 1, buf + off, n, 50) != ESP_OK) return false;
-    }
-    return true;
-  }
+  if (write_reg) return i2c_master_transmit_receive(s_dev, &reg, 1, buf, len, 100) == ESP_OK;
   if (is_write) return i2c_master_transmit(s_dev, buf, len, 50) == ESP_OK;
   return i2c_master_receive(s_dev, buf, len, 50) == ESP_OK;
 }
@@ -86,6 +79,30 @@ static uint32_t bma_hal(SensorCommCustomHal::Operation op, void *p1, void *p2) {
     case SensorCommCustomHal::OP_MILLIS: return millis();
     default: return 0;
   }
+}
+
+static bool bma_feat_select0(uint8_t addr) {
+  uint8_t z = 0;
+  return bma_io(addr, 0x5B, &z, 1, true, true) && bma_io(addr, 0x5C, &z, 1, true, true);
+}
+
+static bool bma_feat_setup(uint8_t addr) {
+  // Окно feature-config задаётся 0x5B/0x5C; читать 64 байта нужно ОДНИМ
+  // burst-транзакцией, иначе BMA423 отдаёт не тот участок (и нули).
+  if (!bma_feat_select0(addr)) return false;
+  uint8_t fc[64] = {};
+  if (!bma_io(addr, 0x5E, fc, sizeof(fc), true, false)) return false;
+  JET_LOG("steps: fc before %02X %02X\n", fc[0x36], fc[0x37]);
+  // watermark = 1 (младшие 10 бит), enable step counter (0x10) и
+  // step detector (0x08) — старшие биты слова 0x36/0x37.
+  fc[0x36] = 0x01;
+  fc[0x37] = (uint8_t)((fc[0x37] & 0xFC) | 0x18);
+  if (!bma_io(addr, 0x5E, fc, sizeof(fc), true, true)) return false;
+  if (!bma_feat_select0(addr)) return false;
+  uint8_t chk[64] = {};
+  if (!bma_io(addr, 0x5E, chk, sizeof(chk), true, false)) return false;
+  JET_LOG("steps: fc after %02X %02X\n", chk[0x36], chk[0x37]);
+  return (chk[0x37] & 0x18) == 0x18;
 }
 
 bool steps_begin() {
@@ -114,13 +131,14 @@ bool steps_begin() {
   }
   const bool cfg = s_bma.configAccelerometer();
   const bool acc = s_bma.enableAccelerometer();
-  const bool ped = s_bma.enablePedometer(true);
+  // Пишем feature config вручную: библиотечные enablePedometer()/watermark()
+  // не выставляют адрес окна 0x5B/0x5C после загрузки config-файла, поэтому
+  // их записи уходят не туда. Ставим окно в 0 и задаём оба enable-бита.
+  const bool feat_ok = bma_feat_setup(addr);
   s_bma.enablePedometerIRQ();
-  const bool wm = s_bma.setStepCounterWatermark(1);
-  const bool feat = s_bma.enableFeature(SensorBMA423::FEATURE_STEP_CNTR, true);
   delay(10);
   s_raw_last = s_bma.getPedometerCounter();
-  JET_LOG("steps: init cfg=%d acc=%d ped=%d wm=%d feat=%d raw=%lu\n", cfg, acc, ped, wm, feat,
+  JET_LOG("steps: init cfg=%d acc=%d feat=%d raw=%lu\n", cfg, acc, feat_ok,
           (unsigned long)s_raw_last);
 
   s_prefs.begin("steps", false);
