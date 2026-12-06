@@ -72,8 +72,9 @@ static bool trans_horizontal;
 static bool trans_exit_right;
 static uint16_t *trans_snap;
 static bool swipe_back, swipe_close, swipe_commit;
+static bool back_used;
 static float swipe_x, swipe_x0;
-static int swipe_target;
+static int swipe_target, swipe_saved_detail;
 static int trans_from, trans_to;
 static float trans_t;
 #define TRANS_DUR 0.26f
@@ -90,20 +91,34 @@ static void go(int to) {
   // повреждения поставит update по мере въезда нового экрана: старый не стираем
 }
 
-static void about_back() {
-  if (!trans_snap) trans_snap = (uint16_t *)heap_caps_malloc((size_t)JET_W * JET_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (trans_snap) jet_snapshot(trans_snap);
-  go(SC_DETAIL);
-  trans_horizontal = trans_snap != nullptr && trans_active;
+
+static int about_detail = -1;  // -1 — сетка About, иначе открытая карточка
+
+// Единая карта возврата: куда уходит текущая карточка.
+static int back_screen_target() {
+  if (screen == SC_DETAIL) return SC_LIST;
+  if (screen == SC_LIST) return SC_FACE;
+  if (screen == SC_ABOUT) return SC_DETAIL;
+  return -1;
 }
 
-// Назад: старый экран-карточка уезжает вправо, открывая меню/циферблат.
 static void go_back_to(int to) {
   if (trans_active) return;
   if (!trans_snap) trans_snap = (uint16_t *)heap_caps_malloc((size_t)JET_W * JET_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (trans_snap) jet_snapshot(trans_snap);
   go(to);
   trans_exit_right = trans_snap != nullptr && trans_active;
+}
+
+static void ui_back() {
+  if (screen == SC_ABOUT && about_detail >= 0) {
+    about_detail = -1;
+    haptics_bump();
+    jet_damage_all();
+    return;
+  }
+  const int to = back_screen_target();
+  if (to >= 0) go_back_to(to);
 }
 
 // ---------------- время ----------------
@@ -1263,7 +1278,6 @@ static JetSpring about_s;
 static bool about_drag;
 static float about_last_y, about_last_scroll;
 static uint32_t about_seen_ver, about_seen_mver;
-static int about_detail = -1;
 static JetSpring about_msx, about_msy;
 
 static float about_max_scroll() {
@@ -1613,7 +1627,7 @@ static void pl_goto(int i) {
 
 static void open_app(int i) {
   if (i == 0) {
-    go_back_to(SC_FACE);
+    ui_back();
     return;
   }
   detail_app = i;
@@ -2108,7 +2122,7 @@ static void detail_update(float dt) {
   if (jet_finger.tap) {
     const float x = jet_finger.x, y = jet_finger.y;
     if ((x - 34) * (x - 34) + (y - 30) * (y - 30) < 26 * 26) {
-      go_back_to(SC_LIST);
+      ui_back();
       return;
     }
     if (detail_app == 5 && x > 28 && x < 212 && y > 194 && y < 232) {
@@ -2193,10 +2207,10 @@ static void about_update(float dt) {
   jet_spring_run(about_msy, jet_spring(0.42f, 0.86f), dt);
   const bool motion_moved = fabsf(about_msx.x - mbx) > 0.001f || fabsf(about_msy.x - mby) > 0.001f;
 
-  bool back_tap = false;
+  bool do_back = false;
   if (jet_finger.tap) {
     const float x = jet_finger.x, y = jet_finger.y;
-    if ((x - 34) * (x - 34) + (y - 30) * (y - 30) < 26 * 26) back_tap = true;
+    if ((x - 34) * (x - 34) + (y - 30) * (y - 30) < 26 * 26) do_back = true;
   }
   const bool back_edge = about_detail >= 0 && jet_finger.released && jet_finger.dragging &&
                          jet_finger.edge == JET_EDGE_LEFT && jet_finger.x > jet_finger.x0 + 55;
@@ -2207,7 +2221,7 @@ static void about_update(float dt) {
       about_seen_ver = about_version();
       jet_damage_all();
     }
-    if (back_tap || back_edge) {
+    if (do_back || back_edge) {
       about_detail = -1;
       haptics_bump();
       jet_damage_all();
@@ -2262,8 +2276,8 @@ static void about_update(float dt) {
   }
   if (about_motion_version() != about_seen_mver) about_seen_mver = about_motion_version();
 
-  if (back_tap || back_edge) {
-    about_back();
+  if (do_back) {
+    ui_back();
     return;
   }
   if (jet_finger.tap) {
@@ -2279,6 +2293,7 @@ static void about_update(float dt) {
   }
 }
 static void update(float dt) {
+  if (jet_finger.pressed) back_used = false;
   // уведомления из BLE-задачи: очередь разбираем здесь, в задаче кадров
   bool notif_wake = false;
   if (notif_q) {
@@ -2475,13 +2490,17 @@ static void update(float dt) {
 
   // Интерактивный свайп назад: карточка следует за пальцем, отпускание
   // либо возвращает её, либо доводит уход.
-  if (!swipe_back && !trans_active &&
+  if (!swipe_back && !trans_active && jet_finger.down && !back_used &&
       jet_finger.dragging && jet_finger.horiz && jet_finger.edge == JET_EDGE_LEFT &&
       jet_finger.x > jet_finger.x0 + 8) {
-    int target = -1;
-    if (screen == SC_DETAIL) target = SC_LIST;
-    else if (screen == SC_LIST) target = SC_FACE;
-    else if (screen == SC_ABOUT && about_detail < 0) { detail_app = 2; target = SC_DETAIL; }
+    int target = -1, saved = -1;
+    if (screen == SC_ABOUT && about_detail >= 0) {
+      target = SC_ABOUT;  // из детали карточки — назад в сетку About
+      saved = about_detail;
+    } else {
+      target = back_screen_target();
+      if (screen == SC_ABOUT) detail_app = 2;
+    }
     if (target >= 0) {
       if (!trans_snap) trans_snap = (uint16_t *)heap_caps_malloc((size_t)JET_W * JET_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
       if (trans_snap) {
@@ -2490,10 +2509,13 @@ static void update(float dt) {
         swipe_close = false;
         swipe_commit = false;
         swipe_target = target;
+        swipe_saved_detail = saved;
+        if (saved >= 0) about_detail = -1;
         swipe_x0 = jet_finger.x0;
         swipe_x = jet_finger.x - swipe_x0;
         if (swipe_x < 0) swipe_x = 0;
         if (swipe_x > JET_W) swipe_x = JET_W;
+        back_used = true;
         jet_damage_all();
         return;
       }
@@ -2519,9 +2541,10 @@ static void update(float dt) {
     const float speed = JET_W / 0.14f;
     swipe_x += (swipe_commit ? speed : -speed) * dt;
     if (swipe_x >= JET_W) {
-      screen = swipe_target;
+      if (swipe_target != screen) screen = swipe_target;
       swipe_back = false;
       swipe_close = false;
+      swipe_saved_detail = -1;
       trans_active = false;
       jet_damage_all();
       return;
@@ -2530,6 +2553,8 @@ static void update(float dt) {
       swipe_x = 0;
       swipe_back = false;
       swipe_close = false;
+      if (swipe_saved_detail >= 0) about_detail = swipe_saved_detail;
+      swipe_saved_detail = -1;
       jet_damage_all();
       return;
     }
