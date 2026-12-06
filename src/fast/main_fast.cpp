@@ -482,10 +482,11 @@ static void tmr_tick(float dt) {
     if (tmr_left <= 0) {
       tmr_left = 0;
       tmr_run = false;
-      tmr_alert_n = 3;
+      tmr_alert_n = 0;
       tmr_alert_at = 0;
       tmr_flash_until = jet_ms() + 540;
       tmr_finished = true;
+      haptics_timer_alert();
       tmr_done_static = false;
       tmr_anim = 0;
       tmr_beat = 1;
@@ -498,11 +499,6 @@ static void tmr_tick(float dt) {
         jet_damage(0, 86, JET_W - 1, 200);
       }
     }
-  }
-  if (tmr_alert_n && (uint32_t)jet_ms() >= tmr_alert_at) {
-    tmr_alert_at = jet_ms() + 250;
-    tmr_alert_n--;
-    haptics_notify();
   }
 }
 static bool music_play = true;

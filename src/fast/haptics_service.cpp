@@ -4,6 +4,8 @@
 #include <Arduino.h>
 #include <SensorDRV2605.hpp>
 #include <driver/i2c_master.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #include "gfx/jet.h"
 
@@ -61,15 +63,49 @@ bool haptics_available() {
 }
 
 static uint32_t s_last_ms;
+static volatile bool s_pattern_running;
+static TaskHandle_t s_pattern_task;
 
 static void play(uint8_t effect, bool force = false) {
-  if (!s_ok || !s_enabled) return;
+  if (!s_ok || !s_enabled || s_pattern_running) return;
   const uint32_t now = millis();
   if (!force && now - s_last_ms < 22) return;  // не спамим шину при быстрой прокрутке
   s_last_ms = now;
   s_drv.setWaveform(0, effect);
   s_drv.setWaveform(1, 0);
   s_drv.run();
+}
+
+static void timer_pattern_task(void *) {
+  // RTP-режим даёт точные длительности, а не фиксированные ROM-эффекты.
+  s_drv.setMode(SensorDRV2605::MODE_REALTIME);
+  s_drv.setRealtimeValue(255);
+  vTaskDelay(pdMS_TO_TICKS(700));
+  s_drv.setRealtimeValue(0);
+  vTaskDelay(pdMS_TO_TICKS(120));
+  for (int i = 0; i < 6; i++) {
+    s_drv.setRealtimeValue(255);
+    vTaskDelay(pdMS_TO_TICKS(80));
+    s_drv.setRealtimeValue(0);
+    if (i != 5) vTaskDelay(pdMS_TO_TICKS(100));
+  }
+  s_drv.setMode(SensorDRV2605::MODE_INTTRIG);
+  s_drv.setWaveform(0, 1);
+  s_drv.setWaveform(1, 0);
+  s_pattern_running = false;
+  s_pattern_task = nullptr;
+  vTaskDelete(nullptr);
+}
+
+void haptics_timer_alert() {
+  if (!s_ok || !s_enabled || s_pattern_running) return;
+  s_pattern_running = true;
+  BaseType_t ok = xTaskCreatePinnedToCore(timer_pattern_task, "haptics_alert", 3072,
+                                           nullptr, 4, &s_pattern_task, 0);
+  if (ok != pdPASS) {
+    s_pattern_running = false;
+    s_pattern_task = nullptr;
+  }
 }
 
 void haptics_click() {

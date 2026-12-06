@@ -129,17 +129,30 @@ bool steps_begin() {
     JET_LOG("steps: BMA423 init failed\n");
     return false;
   }
+  // Максимально повторяем последовательность старой прошивки (LilyGoLib),
+  // но перед каждым доступом к feature-config ставим окно 0x5B/0x5C в 0.
+  s_bma.setRemapAxes(SensorBMA423::REMAP_BOTTOM_LAYER_TOP_RIGHT_CORNER);
+  bma_feat_select0(addr);
+  s_bma.setStepCounterWatermark(1);
   const bool cfg = s_bma.configAccelerometer();
-  const bool acc = s_bma.enableAccelerometer();
-  // Пишем feature config вручную: библиотечные enablePedometer()/watermark()
-  // не выставляют адрес окна 0x5B/0x5C после загрузки config-файла, поэтому
-  // их записи уходят не туда. Ставим окно в 0 и задаём оба enable-бита.
-  const bool feat_ok = bma_feat_setup(addr);
+  s_bma.configInterrupt();
+  bma_feat_select0(addr);
+  const bool allfeat = s_bma.enableFeature(
+      SensorBMA423::FEATURE_STEP_CNTR | SensorBMA423::FEATURE_ACTIVITY |
+      SensorBMA423::FEATURE_TILT | SensorBMA423::FEATURE_WAKEUP |
+      SensorBMA423::FEATURE_ANY_MOTION, true);
+  bma_feat_select0(addr);
   s_bma.enablePedometerIRQ();
+  const bool acc = s_bma.enableAccelerometer();
+  bma_feat_select0(addr);
+  const bool ped_after = s_bma.enablePedometer(true);
   delay(10);
   s_raw_last = s_bma.getPedometerCounter();
-  JET_LOG("steps: init cfg=%d acc=%d feat=%d raw=%lu\n", cfg, acc, feat_ok,
-          (unsigned long)s_raw_last);
+  uint8_t fc[64] = {};
+  bma_feat_select0(addr);
+  bma_io(addr, 0x5E, fc, 64, true, false);
+  JET_LOG("steps: init cfg=%d all=%d acc=%d ped=%d raw=%lu fc=%02X/%02X rev=%02X\n",
+          cfg, allfeat, acc, ped_after, (unsigned long)s_raw_last, fc[0x36], fc[0x37], fc[0x3A]);
 
   s_prefs.begin("steps", false);
   s_day = s_prefs.getInt("day", -1);
