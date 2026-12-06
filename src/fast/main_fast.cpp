@@ -171,6 +171,9 @@ static int last_sec = -1;
 static char date_str[32];
 static char clock_str[8] = "00:00";
 static char clock_old[8] = "00:00";
+static bool clock_scramble;
+static uint32_t scramble_at;
+static uint32_t last_scramble;
 static char fresh_clock[8] = "00:00";
 static bool date_dirty;
 
@@ -244,13 +247,25 @@ static void time_box_damage() {
 static void draw_clock(float a, float dy) {
   const float top = time_top() + dy;
   char txt[2] = {0, 0};
+  char show[6];
+  memcpy(show, clock_str, 6);
+  int step = 0;
+  if (clock_scramble) {
+    step = (int)((jet_ms() - scramble_at) / 80);
+    if (step > 9) step = 9;
+    for (int i = 0; i < 5; i++) {
+      if (i == 2) continue;
+      if (show[i] >= '0' && show[i] <= '9') show[i] = (char)('0' + (show[i] - '0' + step) % 10);
+    }
+  }
   const float e = roll_anim ? jet_ease_out(roll_t) : 1;
   for (int i = 0; i < 5; i++) {
     const float x = cell_x(i), w = cell_w(i);
-    const char cur = clock_str[i], old = clock_old[i];
+    const char cur = clock_scramble ? show[i] : clock_str[i];
+    const char old = clock_old[i];
     if (a <= 0) break;
     jet_clip((int)x - 2, (int)top - 2, (int)(x + w) + 2, (int)(top + 70));
-    if (!roll_anim || cur == old) {
+    if (clock_scramble || !roll_anim || cur == old) {
       txt[0] = cur;
       jet_text(jet_font_60, txt, x + w * 0.5f, top, C_TEXT, a, 1, 0);
     } else {
@@ -553,6 +568,9 @@ static bool sound_on = true;
 static bool vibro_on = true;
 static bool sw_steps_on = false;
 static uint32_t splash_until = 0xFFFFFFFE;
+static bool splash_active = true;
+static bool face_clear_needed = true;
+static bool display_was_on = true;
 static char splash_flash_str[40] = "постоянная память: …";
 static uint32_t last_activity;
 static bool swallow_touch;
@@ -782,6 +800,12 @@ static void draw_seconds(float a, float dy);
 
 static void draw_face(float a, float dy) {
   if (a <= 0.002f) return;
+  // После пробуждения/заставки в буфере остаются старые пиксели (хвост секундной
+  // дуги, логотип). Полный clear убирает «задвоение» индикатора.
+  if (face_clear_needed) {
+    jet_clear(0, 0, JET_W - 1, JET_H - 1, C_BG);
+    face_clear_needed = false;
+  }
   // квадратное обрамление по краю экрана
   draw_frame(a, dy);
   draw_seconds(a, dy);
@@ -1802,7 +1826,7 @@ static void draw_splash(float a) {
 }
 
 static void draw() {
-  if (jet_ms() < splash_until) {
+  if (splash_active) {
     draw_splash(1);
     return;
   }
@@ -1907,6 +1931,14 @@ static void face_update() {
   }
   last_sec = now_tm.tm_sec;
 
+  if (!last_scramble) last_scramble = jet_ms();
+  if (clock_scramble && jet_ms() - scramble_at >= 800) clock_scramble = false;
+  if (!clock_scramble && jet_ms() - last_scramble >= 10000) {
+    clock_scramble = true;
+    scramble_at = jet_ms();
+    last_scramble = scramble_at;
+  }
+  if (clock_scramble) time_box_damage();
   static bool face_hsw;
   if (jet_finger.pressed) face_hsw = false;
   if (jet_finger.dragging && jet_finger.horiz) face_hsw = true;
@@ -2612,6 +2644,18 @@ static void about_update(float dt) {
   }
 }
 static void update(float dt) {
+  if (splash_active) {
+    if (jet_ms() >= splash_until) {
+      splash_active = false;
+      screen = SC_FACE;
+      detail_app = -1;
+      face_clear_needed = true;
+      last_activity = jet_ms();
+      jet_damage_all();
+      JET_LOG("splash: end\n");
+    }
+    return;
+  }
   if (jet_finger.pressed) back_used = false;
   // уведомления из BLE-задачи: очередь разбираем здесь, в задаче кадров
   bool notif_wake = false;
@@ -2724,6 +2768,8 @@ static void update(float dt) {
     return;
   }
   const bool disp_on = jet_display_is_on();
+  if (disp_on && !display_was_on) face_clear_needed = true;
+  display_was_on = disp_on;
   const bool boot = jet_boot_pressed();
   const bool power = jet_power_pressed();
   const bool boot_down = jet_boot_down();
