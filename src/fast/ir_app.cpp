@@ -49,12 +49,12 @@ struct TvBrand { const char *name; const IrKey *keys; int count; };
 struct AcBrand { const char *name; uint8_t proto; };
 
 static const IrKey TV_SAMSUNG[] = {
-    {"POWER", 0xE0E040BF, 32, (uint8_t)decode_type_t::NEC},
-    {"VOL+", 0xE0E0E01F, 32, (uint8_t)decode_type_t::NEC},
-    {"VOL-", 0xE0E0D02F, 32, (uint8_t)decode_type_t::NEC},
-    {"CH+", 0xE0E048B7, 32, (uint8_t)decode_type_t::NEC},
-    {"CH-", 0xE0E008F7, 32, (uint8_t)decode_type_t::NEC},
-    {"MUTE", 0xE0E0F00F, 32, (uint8_t)decode_type_t::NEC}};
+    {"POWER", 0xE0E040BF, 32, (uint8_t)decode_type_t::SAMSUNG},
+    {"VOL+", 0xE0E0E01F, 32, (uint8_t)decode_type_t::SAMSUNG},
+    {"VOL-", 0xE0E0D02F, 32, (uint8_t)decode_type_t::SAMSUNG},
+    {"CH+", 0xE0E048B7, 32, (uint8_t)decode_type_t::SAMSUNG},
+    {"CH-", 0xE0E008F7, 32, (uint8_t)decode_type_t::SAMSUNG},
+    {"MUTE", 0xE0E0F00F, 32, (uint8_t)decode_type_t::SAMSUNG}};
 static const IrKey TV_LG[] = {
     {"POWER", 0x20DF10EF, 32, (uint8_t)decode_type_t::NEC},
     {"VOL+", 0x20DF40BF, 32, (uint8_t)decode_type_t::NEC},
@@ -91,7 +91,7 @@ static const AcBrand AC_BRANDS[] = {
 
 static int tab;  // 0 — ТВ, 1 — климат
 static JetSpring tab_s;
-static int tv_brand, ac_brand;
+static int tv_brand, ac_brand = 1;  // Gree
 static bool ac_power;
 static int ac_temp = 24;
 static IrState ac_mode = IRS_COOL, ac_fan = IRS_MED;

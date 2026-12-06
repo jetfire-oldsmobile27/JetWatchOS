@@ -52,7 +52,7 @@ void ir_begin() {
   if (s_q) return;
   s_q = xQueueCreate(8, sizeof(IrCmd));
   if (!s_q) { JET_LOG("ir: queue failed\n"); return; }
-  xTaskCreatePinnedToCore(ir_task, "ir", 8192, nullptr, 2, nullptr, 0);
+  xTaskCreatePinnedToCore(ir_task, "ir", 8192, nullptr, 8, nullptr, 0);
   JET_LOG("ir: task on GPIO%d\n", IR_PIN);
 }
 
@@ -67,8 +67,7 @@ void ir_send_tv(uint8_t proto, uint64_t code, uint16_t bits) {
 }
 
 void ir_test_tv() {
-  ir_send_tv((uint8_t)decode_type_t::NEC, 0xE0E040BF, 32);
-  ir_send_tv((uint8_t)decode_type_t::NEC, 0xE0E040BF, 32);
+  ir_send_tv((uint8_t)decode_type_t::SAMSUNG, 0xE0E040BF, 32);
 }
 
 void ir_send_ac(uint8_t proto, bool power, int temp, int mode, int fan) {
