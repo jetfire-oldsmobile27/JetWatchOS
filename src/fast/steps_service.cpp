@@ -249,10 +249,10 @@ void steps_sw_tick() {
   const float d = m - s_sw_g;
   // Медленно следим за гравитацией; шаг — передний фронт импульса > 0.055 g.
   s_sw_g += d * 0.02f;
-  const float TH = 0.100f;
+  const float TH = 0.070f;
   // Один шаг — полный цикл: передний фронт вверх, затем возврат вниз.
-  if (!s_sw_armed && d < -0.040f) s_sw_armed = true;
-  if (s_sw_armed && d > TH && s_sw_prev <= TH && now - s_sw_last_step > 450) {
+  if (!s_sw_armed && d < -0.020f) s_sw_armed = true;
+  if (s_sw_armed && d > TH && s_sw_prev <= TH && now - s_sw_last_step > 400) {
     s_sw_last_step = now;
     s_sw_armed = false;
     s_event_ms = now;
