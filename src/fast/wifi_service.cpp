@@ -228,10 +228,10 @@ void wifi_app_enter() {
   if (!s_q) return;
   s_result[0] = 0;
   if (!s_task) {
-    BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(wifi_task, "wifi_app", 7168, nullptr, 3, &s_task, 0,
-                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (ok != pdPASS) ok = xTaskCreatePinnedToCore(wifi_task, "wifi_app", 7168, nullptr, 3, &s_task, 0);
-    JET_LOG("wifi: task %s\n", ok == pdPASS ? "ready (PSRAM if possible)" : "failed");
+    // Стек обязательно во внутренней RAM: WiFi init временно отключает кэш
+    // flash, и задача со стеком в PSRAM ловит esp_task_stack_is_sane_cache_disabled.
+    BaseType_t ok = xTaskCreatePinnedToCore(wifi_task, "wifi_app", 7168, nullptr, 3, &s_task, 0);
+    JET_LOG("wifi: task %s\n", ok == pdPASS ? "ready" : "failed");
   }
   WifiCmd c = {};
   c.kind = 0;
