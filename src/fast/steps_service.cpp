@@ -205,12 +205,13 @@ void steps_tick() {
 
   // Шагомер отдаёт событие по достижении watermark; читаем IRQ-статус.
   const uint16_t irq = s_bma.readIrqStatus();
-  if (s_bma_irq) { s_bma_irq = false; JET_LOG("steps: int gpio edge\n"); }
+  // DEBUG: раскомментировать при проблемах с прерываниями шагомера.
+  // if (s_bma_irq) { s_bma_irq = false; JET_LOG("steps: int gpio edge\n"); }
   const bool ped = s_bma.isPedometer();
   if (irq) {
-    // Любой feature-ивент: шаг, активность, наклон, пробуждение, движение
-    JET_LOG("steps: irq status=0x%04X (step=%d act=%d tilt=%d any=%d)\n", irq,
-            (irq & 0x02) ? 1 : 0, (irq & 0x04) ? 1 : 0, (irq & 0x08) ? 1 : 0, (irq & 0x40) ? 1 : 0);
+    // DEBUG: раскомментировать для разбора IRQ-битов (step/act/tilt/any).
+    // JET_LOG("steps: irq status=0x%04X (step=%d act=%d tilt=%d any=%d)\n", irq,
+    //         (irq & 0x02) ? 1 : 0, (irq & 0x04) ? 1 : 0, (irq & 0x08) ? 1 : 0, (irq & 0x40) ? 1 : 0);
     if (ped) s_event_ms = now;
   }
   const uint32_t raw = s_bma.getPedometerCounter();
@@ -229,7 +230,8 @@ void steps_tick() {
   if (delta) {
     s_hw_seen = true;
     s_event_ms = now;
-    JET_LOG("steps: hw +%lu (raw %lu, today %lu)\n", (unsigned long)delta, (unsigned long)raw, (unsigned long)(s_today + delta));
+    // DEBUG: раскомментировать, если нужно видеть каждый аппаратный шаг.
+    // JET_LOG("steps: hw +%lu (raw %lu, today %lu)\n", (unsigned long)delta, (unsigned long)raw, (unsigned long)(s_today + delta));
   }
   s_today += delta;
 
@@ -274,7 +276,8 @@ void steps_sw_tick() {
       if (refr < 170) refr = 170;
       if (refr > 700) refr = 700;
       s_sw_refr = (uint32_t)refr;
-      JET_LOG("steps: sw +1 (d=%.3f int=%.0fms today=%lu)\n", d, s_sw_interval, (unsigned long)s_today);
+      // DEBUG: раскомментировать для разбора программного шагомера.
+    // JET_LOG("steps: sw +1 (d=%.3f int=%.0fms today=%lu)\n", d, s_sw_interval, (unsigned long)s_today);
       if (s_today - s_written >= 20 || now - s_last_save > 60000) save_state();
     }
   }
@@ -313,7 +316,7 @@ void steps_clear_all() {
   s_day = day_key_now();
   for (auto &d : s_hist) d = {-1, 0};
   save_state();
-  JET_LOG("steps: cleared\n");
+  // DEBUG: JET_LOG("steps: cleared\n");
 }
 
 void steps_set_today(uint32_t n) {
@@ -329,7 +332,7 @@ void steps_set_today(uint32_t n) {
   }
   s_today = n;
   save_state();
-  JET_LOG("steps: set today %lu by phone\n", (unsigned long)n);
+  // DEBUG: JET_LOG("steps: set today %lu by phone\n", (unsigned long)n);
 }
 
 int steps_history(int32_t *day_keys, uint32_t *counts, int max) {
@@ -357,7 +360,7 @@ void steps_sw_enabled(bool on) {
   s_sw_prev = 0;
   s_sw_interval = 500;
   s_sw_refr = 300;
-  JET_LOG("steps: software %s\n", on ? "on" : "off");
+  // DEBUG: JET_LOG("steps: software %s\n", on ? "on" : "off");
 }
 
 bool steps_sw_is_enabled() {

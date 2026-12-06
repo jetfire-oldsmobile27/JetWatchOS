@@ -1916,7 +1916,14 @@ static void open_app(int i, int origin = SC_LIST, int enter_dir = 0) {
   if (i == APP_FLASHLIGHT) { flashlight_enter(); return; }
   if (i == APP_PC) { wifi_app_enter(); detail_app = APP_PC; go(SC_DETAIL); return; }
   if (i == APP_TIMER) timer_run = false;
-  if (i == APP_STEPS) steps_anim = 0;
+  if (i == APP_STEPS) {
+    steps_anim = 0;
+    // Заполняем число сразу при входе: после перезапуска steps_txt пуст и
+    // первая отрисовка не выводила бы цифру до её заполнения в update.
+    snprintf(steps_txt, sizeof(steps_txt), "%lu", (unsigned long)steps_today());
+    strlcpy(steps_old_txt, steps_txt, sizeof(steps_old_txt));
+    steps_roll_anim = false;
+  }
   if (i == APP_IR) { ir_app_enter(); detail_app = APP_IR; go(SC_DETAIL); return; }
   if (i == APP_MUSIC) {
     music_play = true;
