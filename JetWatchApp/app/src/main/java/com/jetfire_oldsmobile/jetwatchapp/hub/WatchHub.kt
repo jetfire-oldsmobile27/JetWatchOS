@@ -123,7 +123,7 @@ object WatchHub {
         _state.update { it.copy(serviceRunning = false) }
     }
 
-    /** Обложка: 96×96 RGB565, кусками по 320 байт (меньше round-trip'ов). */
+    /** Обложка: 80×80 RGB565, кусками по 300 байт (меньше round-trip'ов). */
     private suspend fun sendAlbumArt(title: String, artist: String) {
         val bmp = runCatching { media.albumArt() }.getOrNull()
         val key = "$title|$artist|${bmp?.generationId ?: 0}"
@@ -133,9 +133,9 @@ object WatchHub {
             ble.request("art_clear", timeoutMs = 2_000)
             return
         }
-        val scaled = Bitmap.createScaledBitmap(bmp, 96, 96, true)
-        val px = IntArray(96 * 96)
-        scaled.getPixels(px, 0, 96, 0, 0, 96, 96)
+        val scaled = Bitmap.createScaledBitmap(bmp, 80, 80, true)
+        val px = IntArray(80 * 80)
+        scaled.getPixels(px, 0, 80, 0, 0, 80, 80)
         val bytes = ByteArray(px.size * 2)
         for (i in px.indices) {
             val c = px[i]
@@ -146,13 +146,18 @@ object WatchHub {
             bytes[2 * i] = (v and 0xFF).toByte()
             bytes[2 * i + 1] = ((v shr 8) and 0xFF).toByte()
         }
-        if (ble.request("art_begin", mapOf("w" to 96, "h" to 96), timeoutMs = 3_000) == null) return
+        if (ble.request("art_begin", mapOf("w" to 80, "h" to 80), timeoutMs = 3_000) == null) return
         var off = 0
+        var sent = 0
         while (off < bytes.size) {
-            val n = minOf(320, bytes.size - off)
+            val n = minOf(200, bytes.size - off)
             val b64 = Base64.encodeToString(bytes.copyOfRange(off, off + n), Base64.NO_WRAP)
-            if (ble.request("art_data", mapOf("off" to off, "data" to b64), timeoutMs = 3_000) == null) return
+            if (!ble.sendNoReply("art_data", mapOf("off" to off, "data" to b64))) return
             off += n
+            sent++
+            // без ответа стек может переполниться: раз в 8 кусков сливаем очередь
+            if (sent % 32 == 0) runCatching { ble.request("ping", timeoutMs = 1_500) }
+            delay(5)
         }
         ble.request("art_end", timeoutMs = 3_000)
         if (scaled !== bmp) scaled.recycle()

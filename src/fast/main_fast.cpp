@@ -1259,12 +1259,7 @@ static void mp_title(const char *title, const char *artist, int key, float a, fl
     jet_clip((int)X0, (int)(top - 2), (int)X1, (int)(top + 30));
     jet_text(jet_font_24, title, X0 - pl_marq, top, C_TEXT, a, 0, 0);
     jet_text(jet_font_24, title, X0 - pl_marq + tw + 40, top, C_TEXT, a, 0, 0);
-    const float lf = jet_clamp01(pl_marq / 12.0f);
-    for (int i = 0; i < 5; i++) {
-      const float k = (0.9f - i * 0.2f) * a;
-      jet_rrect(X0 + i * 4, top - 2, X0 + i * 4 + 4, top + 30, 0, C_BG, k * lf);
-      jet_rrect(X1 - i * 4 - 4, top - 2, X1 - i * 4, top + 30, 0, C_BG, k);
-    }
+    // Затухание убрано: на цветном фоне C_BG давал чёрные прямоугольники.
     jet_clip_clear();
   }
   const int aw = jet_text_width(jet_font_16, artist);

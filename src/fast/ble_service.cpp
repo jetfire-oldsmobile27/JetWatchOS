@@ -103,10 +103,10 @@ static RxCB s_rx_cb;
 
 static bool ble_init() {
   if (s_inited) return true;
-  if (!s_q) s_q = xQueueCreate(6, sizeof(BleLine));
+  if (!s_q) s_q = xQueueCreate(32, sizeof(BleLine));
   if (!s_q) return false;
   NimBLEDevice::init(BLE_NAME);
-  NimBLEDevice::setMTU(247);
+  NimBLEDevice::setMTU(517);
   s_srv = NimBLEDevice::createServer();
   if (!s_srv) return false;
   s_srv->setCallbacks(&s_srv_cb);
@@ -261,7 +261,6 @@ static int b64_decode(const char *s, uint8_t *out, int max) {
 }
 
 static void handle_line(const char *s) {
-  JET_LOG("ble rx: %s\n", s);
   JsonDocument d;
   if (deserializeJson(d, s) != DeserializationError::Ok) {
     JsonDocument r;
@@ -273,6 +272,9 @@ static void handle_line(const char *s) {
   const int id = d["id"] | 0;
   const char *cmd = d["cmd"] | "";
   if (!cmd[0]) return;
+  // Не логируем art_data: одна строка содержит ~430 символов base64 и
+  // задерживает приём сильнее, чем сам BLE-обмен.
+  if (strcmp(cmd, "art_data") != 0) JET_LOG("ble rx: %s\n", s);
 
   if (!strcmp(cmd, "ping")) {
     JsonDocument r;
@@ -339,13 +341,11 @@ static void handle_line(const char *s) {
     const int off = d["off"] | 0;
     uint8_t buf[512];
     const int n = b64_decode(d["data"] | "", buf, sizeof(buf));
-    if (!art_data(off, buf, n)) {
+    const bool ok = art_data(off, buf, n);
+    if (!(d["noreply"] | false)) {
       JsonDocument r;
-      r["err"] = "art";
-      reply(r, id, false);
-    } else {
-      JsonDocument r;
-      reply(r, id, true);
+      if (!ok) r["err"] = "art";
+      reply(r, id, ok);
     }
   } else if (!strcmp(cmd, "art_end")) {
     art_end();
