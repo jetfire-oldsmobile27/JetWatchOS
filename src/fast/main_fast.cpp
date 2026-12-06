@@ -2491,8 +2491,9 @@ static void update(float dt) {
   // Интерактивный свайп назад: карточка следует за пальцем, отпускание
   // либо возвращает её, либо доводит уход.
   if (!swipe_back && !trans_active && jet_finger.down && !back_used &&
-      jet_finger.dragging && jet_finger.horiz && jet_finger.edge == JET_EDGE_LEFT &&
-      jet_finger.x > jet_finger.x0 + 8) {
+      jet_finger.dragging && jet_finger.horiz &&
+      (jet_finger.edge == JET_EDGE_LEFT || (jet_finger.x0 < 48 && jet_finger.y0 > 42 && jet_finger.y0 < JET_H - 38)) &&
+      jet_finger.x > jet_finger.x0 + 4) {
     int target = -1, saved = -1;
     if (screen == SC_ABOUT && about_detail >= 0) {
       target = SC_ABOUT;  // из детали карточки — назад в сетку About
@@ -2533,7 +2534,7 @@ static void update(float dt) {
       }
       if (jet_finger.released) {
         swipe_close = true;
-        swipe_commit = swipe_x > JET_W * 0.32f || fabsf(jet_finger.vx) > 500;
+        swipe_commit = swipe_x > JET_W * 0.20f || fabsf(jet_finger.vx) > 320;
       }
       jet_damage_all();
       return;
