@@ -13,6 +13,8 @@ float steps_temperature();
 uint32_t steps_raw();  // сырой счётчик BMA423 (для отладки)
 uint32_t steps_event_ms();  // millis() последнего события шагомера (для зелёной точки)
 void steps_dump();           // отладка: дамп feature config и прерываний
+void steps_set_accel_legacy(bool legacy);  // 100 Гц/2G вместо 200 Гц/4G
+void steps_set_aps(bool on);              // Advanced Power Save
 void steps_set_today(uint32_t n);  // шаги с телефона (BLE steps_set)
 void steps_clear_all();            // отладка: стереть сегодня и историю
 // История для BLE: до max дней, свежие первыми. Возвращает число записей.

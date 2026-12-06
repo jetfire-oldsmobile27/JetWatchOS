@@ -21,6 +21,8 @@ static uint32_t s_last_poll;
 static uint32_t s_last_save;
 static bool s_hw_seen;
 static bool s_sw_enabled = false;
+static uint8_t s_bma_addr = 0x19;
+static bool s_aps_on;
 static uint32_t s_event_ms;
 static bool s_sw_armed = true;
 static bool s_sw_init;
@@ -127,8 +129,10 @@ bool steps_begin() {
   i2c_master_bus_handle_t bus = (i2c_master_bus_handle_t)jet_i2c_bus();
   if (!bus) return false;
   uint8_t addr = 0x19;
+  s_bma_addr = addr;
   if (i2c_master_probe(bus, addr, 50) != ESP_OK) {
     addr = 0x18;
+    s_bma_addr = addr;
     if (i2c_master_probe(bus, addr, 50) != ESP_OK) {
       JET_LOG("steps: BMA423 not found\n");
       return false;
@@ -154,6 +158,9 @@ bool steps_begin() {
           istat == 0x01 ? "ASIC_INITIALIZED" : "NOT initialized");
   // Максимально повторяем последовательность старой прошивки (LilyGoLib),
   // но перед каждым доступом к feature-config ставим окно 0x5B/0x5C в 0.
+  // Окно feature-config должно быть 0 ДО setRemapAxes, иначе запись уходит
+  // в другой участок и remap остаётся заводским (00/2E вместо 81/3C).
+  bma_feat_select0(addr);
   s_bma.setRemapAxes(SensorBMA423::REMAP_BOTTOM_LAYER_TOP_RIGHT_CORNER);
   bma_feat_select0(addr);
   s_bma.setStepCounterWatermark(1);
@@ -163,9 +170,13 @@ bool steps_begin() {
   const bool allfeat = s_bma.enableFeature(
       SensorBMA423::FEATURE_STEP_CNTR | SensorBMA423::FEATURE_ACTIVITY |
       SensorBMA423::FEATURE_TILT | SensorBMA423::FEATURE_WAKEUP |
-      SensorBMA423::FEATURE_ANY_MOTION, true);
+      SensorBMA423::FEATURE_ANY_MOTION | SensorBMA423::FEATURE_NO_MOTION, true);
   bma_feat_select0(addr);
   s_bma.enablePedometerIRQ();
+  s_bma.enableTiltIRQ();
+  s_bma.enableWakeupIRQ();
+  s_bma.enableAnyNoMotionIRQ();
+  s_bma.enableActivityIRQ();
   const bool acc = s_bma.enableAccelerometer();
   bma_feat_select0(addr);
   const bool ped_after = s_bma.enablePedometer(true);
@@ -188,6 +199,7 @@ bool steps_begin() {
   uint8_t latch = 1;
   bma_io(addr, 0x55, &latch, 1, true, true);
   bma_aps(addr, true);
+  s_aps_on = true;
   uint8_t pconf2 = 0;
   bma_io(addr, 0x7C, &pconf2, 1, true, false);
   JET_LOG("steps: after APS latch=%u pconf=0x%02X\n", latch, pconf2);
@@ -378,6 +390,42 @@ bool steps_sw_is_enabled() {
 
 uint32_t steps_event_ms() {
   return s_event_ms;
+}
+
+void steps_set_aps(bool on) {
+  if (!s_dev) return;
+  bma_aps(s_bma_addr, on);
+  s_aps_on = on;
+  JET_LOG("steps: APS %s\n", on ? "on" : "off");
+}
+
+void steps_set_accel_legacy(bool legacy) {
+  if (!s_ready) return;
+  const bool aps = s_aps_on;
+  bma_aps(s_bma_addr, false);
+  s_bma.disableAccelerometer();
+  s_bma.configAccelerometer(legacy ? SensorBMA423::RANGE_2G : SensorBMA423::RANGE_4G,
+                            legacy ? SensorBMA423::ODR_100HZ : SensorBMA423::ODR_200HZ,
+                            SensorBMA423::BW_NORMAL_AVG4,
+                            SensorBMA423::PERF_CONTINUOUS_MODE);
+  s_bma.configInterrupt();
+  bma_feat_setup(s_bma_addr);
+  bma_feat_select0(s_bma_addr);
+  s_bma.enableFeature(SensorBMA423::FEATURE_STEP_CNTR | SensorBMA423::FEATURE_ACTIVITY |
+                          SensorBMA423::FEATURE_TILT | SensorBMA423::FEATURE_WAKEUP |
+                          SensorBMA423::FEATURE_ANY_MOTION | SensorBMA423::FEATURE_NO_MOTION, true);
+  bma_feat_select0(s_bma_addr);
+  s_bma.enablePedometerIRQ();
+  s_bma.enableAccelerometer();
+  bma_feat_select0(s_bma_addr);
+  s_bma.enablePedometer(true);
+  uint8_t latch = 1;
+  bma_io(s_bma_addr, 0x55, &latch, 1, true, true);
+  s_raw_last = s_bma.getPedometerCounter();
+  s_aps_on = aps;
+  bma_aps(s_bma_addr, aps);
+  JET_LOG("steps: accel %s (100Hz/2G), APS %s, raw=%lu\n", legacy ? "legacy" : "default",
+          aps ? "on" : "off", (unsigned long)s_raw_last);
 }
 
 void steps_dump() {

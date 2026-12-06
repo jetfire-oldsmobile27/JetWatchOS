@@ -3346,6 +3346,18 @@ static void serial_cmd() {
       case 'B':
         steps_dump();
         break;
+      case 'O':
+        steps_set_accel_legacy(true);
+        break;
+      case 'o':
+        steps_set_accel_legacy(false);
+        break;
+      case 'u':
+        steps_set_aps(true);
+        break;
+      case 'U':
+        steps_set_aps(false);
+        break;
       case 'b':
         if (ble_ui_state() == BLE_UI_OFF) ble_ui_pair();
         else ble_ui_cancel();
