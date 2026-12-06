@@ -3112,6 +3112,7 @@ void loop() {
     jet_damage(0, 64, JET_W - 1, JET_H - 1);
   }
   steps_tick();
+  steps_sw_tick();
   about_tick();
   static uint32_t sys_at = 0;
   if (millis() - sys_at >= 5000) {

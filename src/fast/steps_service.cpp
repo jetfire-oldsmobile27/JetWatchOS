@@ -19,6 +19,10 @@ static uint32_t s_written;
 static int32_t s_day = -1;
 static uint32_t s_last_poll;
 static uint32_t s_last_save;
+static bool s_hw_seen;
+static bool s_sw_init;
+static uint32_t s_sw_last_ms, s_sw_last_step;
+static float s_sw_g, s_sw_prev;
 
 #define STEP_GOAL 10000
 #define HIST_DAYS 7
@@ -191,12 +195,42 @@ void steps_tick() {
     s_written = 0;
     save_state();  // новый день сразу в NVS, даже если шагов ещё нет
   }
-  if (delta) JET_LOG("steps: +%lu (raw %lu, today %lu)\n", (unsigned long)delta, (unsigned long)raw, (unsigned long)(s_today + delta));
+  if (delta) {
+    s_hw_seen = true;
+    JET_LOG("steps: hw +%lu (raw %lu, today %lu)\n", (unsigned long)delta, (unsigned long)raw, (unsigned long)(s_today + delta));
+  }
   s_today += delta;
 
   if (s_today - s_written >= 20 || (delta && now - s_last_save > 60000)) {
     save_state();
   }
+}
+
+void steps_sw_tick() {
+  if (!s_ready || s_hw_seen) return;
+  const uint32_t now = millis();
+  if (now - s_sw_last_ms < 20) return;
+  s_sw_last_ms = now;
+  float ax, ay, az;
+  if (!steps_accel(ax, ay, az)) return;
+  const float m = sqrtf(ax * ax + ay * ay + az * az);
+  if (!s_sw_init) {
+    s_sw_init = true;
+    s_sw_g = m;
+    s_sw_prev = 0;
+    return;
+  }
+  const float d = m - s_sw_g;
+  // Медленно следим за гравитацией; шаг — передний фронт импульса > 0.055 g.
+  s_sw_g += d * 0.02f;
+  const float TH = 0.055f;
+  if (d > TH && s_sw_prev <= TH && now - s_sw_last_step > 280) {
+    s_sw_last_step = now;
+    ++s_today;
+    JET_LOG("steps: sw +1 (d=%.3f today=%lu)\n", d, (unsigned long)s_today);
+    if (s_today - s_written >= 20 || now - s_last_save > 60000) save_state();
+  }
+  s_sw_prev = d;
 }
 
 uint32_t steps_today() {
