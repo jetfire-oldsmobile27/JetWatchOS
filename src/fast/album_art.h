@@ -9,3 +9,4 @@ void art_clear();
 bool art_ready();
 uint32_t art_version();
 const uint16_t *art_pixels(int &w, int &h);
+uint32_t art_accent();  // средний цвет обложки (RGB888), 0 если обложки нет

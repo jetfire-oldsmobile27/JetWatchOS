@@ -1232,18 +1232,21 @@ static void fmt_time(char *o, int n, float sec) {
 }
 
 
-#define MP_TITLE_Y  76
-#define MP_ARTIST_Y 100
+#define MP_TITLE_Y  126
+#define MP_ARTIST_Y 146
 #define MP_PLAY_X   120
-#define MP_PLAY_Y   150
-#define MP_PLAY_R   34
-#define MP_SIDE_DX  68
-#define MP_SIDE_R   24
+#define MP_PLAY_Y   182
+#define MP_PLAY_R   22
+#define MP_SIDE_DX  46
+#define MP_SIDE_R   16
 #define MP_BAR_X0   32
 #define MP_BAR_X1   208
-#define MP_BAR_Y    200
+#define MP_BAR_Y    212
 #define MP_VOL_X    206
 #define MP_VOL_Y    30
+#define MP_ART_X    68
+#define MP_ART_Y    10
+#define MP_ART_S    104
 
 static void mp_title(const char *title, const char *artist, int key, float a, float dy) {
   const float X0 = 20, X1 = 220;
@@ -1293,6 +1296,19 @@ static void mp_volume_overlay(float a, float dy) {
 }
 
 static void draw_detail_music(float a, float dy) {
+  // фон из палитры обложки; шапку «назад» перерисовываем после очистки
+  const uint32_t accent = art_accent();
+  uint32_t bg = 0x0B0910;
+  if (accent) bg = mix(0x0B0910, accent, 0.18f);
+  jet_clear(0, 0, JET_W - 1, JET_H - 1, bg);
+  if (accent) {
+    jet_circle(26, 54 + dy, 104, mix(bg, accent, 0.30f), 0.42f);
+    jet_circle(226, 222 + dy, 108, mix(bg, accent, 0.22f), 0.28f);
+  }
+  jet_circle(34, 30 + dy, 17, 0x1C1C1F, a);
+  jet_line(38, 23 + dy, 30, 30 + dy, 2, C_TEXT, a);
+  jet_line(30, 30 + dy, 38, 37 + dy, 2, C_TEXT, a);
+
   if (pl_vol_open) { mp_volume_overlay(a, dy); return; }
 
   const char *title = pl_remote ? pl_rtitle : PL_TRACKS[pl_track].title;
@@ -1300,13 +1316,16 @@ static void draw_detail_music(float a, float dy) {
   if (!title[0]) title = "Музыка";
   const float plen = pl_len > 0 ? pl_len : PL_TRACKS[pl_track].len;
 
+  // обложка-герой 108×108 с мягкой подложкой
   int aw, ah;
   const uint16_t *ap = art_ready() ? art_pixels(aw, ah) : nullptr;
+  jet_rrect(MP_ART_X - 5, MP_ART_Y - 5 + dy, MP_ART_X + MP_ART_S + 5, MP_ART_Y + MP_ART_S + 5 + dy,
+            16, 0x1B1622, a);
   if (ap) {
-    jet_image565(98, 8 + dy, 44, 44, ap, aw, ah, a);
+    jet_image565(MP_ART_X, MP_ART_Y + dy, MP_ART_S, MP_ART_S, ap, aw, ah, a);
   } else {
-    jet_rrect(98, 8 + dy, 142, 52 + dy, 12, 0x1E1A28, a);
-    draw_icon(4, 120, 30 + dy, PL_PRIMARY, a);
+    jet_rrect(MP_ART_X, MP_ART_Y + dy, MP_ART_X + MP_ART_S, MP_ART_Y + MP_ART_S + dy, 14, 0x1E1A28, a);
+    draw_icon(4, MP_ART_X + MP_ART_S / 2, MP_ART_Y + MP_ART_S / 2 + dy, PL_PRIMARY, a);
   }
   jet_circle(MP_VOL_X, MP_VOL_Y + dy, 17, PL_SMALL, a);
   icon_volume(MP_VOL_X - 2, MP_VOL_Y + dy, C_TEXT2, a);
@@ -1318,12 +1337,12 @@ static void draw_detail_music(float a, float dy) {
       (jet_finger.x - MP_PLAY_X) * (jet_finger.x - MP_PLAY_X) +
       (jet_finger.y - MP_PLAY_Y) * (jet_finger.y - MP_PLAY_Y) < MP_PLAY_R * MP_PLAY_R;
   jet_circle(120 - MP_SIDE_DX, cy, MP_SIDE_R, PL_SMALL, a);
-  icon_prev(120 - MP_SIDE_DX, cy, 20, C_TEXT, a);
+  icon_prev(120 - MP_SIDE_DX, cy, 13, C_TEXT, a);
   jet_circle(120 + MP_SIDE_DX, cy, MP_SIDE_R, PL_SMALL, a);
-  icon_next(120 + MP_SIDE_DX, cy, 20, C_TEXT, a);
+  icon_next(120 + MP_SIDE_DX, cy, 13, C_TEXT, a);
   jet_circle(MP_PLAY_X, cy, press ? MP_PLAY_R - 2 : MP_PLAY_R, PL_PRIMARY, a);
-  if (music_play) icon_pause(MP_PLAY_X, cy, 22, PL_INK, a);
-  else icon_play(MP_PLAY_X, cy, 26, PL_INK, a);
+  if (music_play) icon_pause(MP_PLAY_X, cy, 15, PL_INK, a);
+  else icon_play(MP_PLAY_X, cy, 17, PL_INK, a);
 
   const float f = pl_seek_drag ? pl_seek_frac : jet_clamp01(plen > 0 ? pl_pos / plen : 0);
   const float by = MP_BAR_Y + dy, th = pl_seek_drag ? 8.0f : 4.0f;
@@ -1335,8 +1354,8 @@ static void draw_detail_music(float a, float dy) {
   char el[8], tot[8];
   fmt_time(el, sizeof(el), pl_seek_drag ? pl_seek_frac * plen : pl_pos);
   fmt_time(tot, sizeof(tot), plen);
-  jet_text(jet_font_12, el, MP_BAR_X0, 210 + dy, C_TEXT3, a, 0, 0);
-  jet_text(jet_font_12, tot, MP_BAR_X1, 210 + dy, C_TEXT3, a, 2, 0);
+  jet_text(jet_font_12, el, MP_BAR_X0, 223 + dy, C_TEXT3, a, 0, 0);
+  jet_text(jet_font_12, tot, MP_BAR_X1, 223 + dy, C_TEXT3, a, 2, 0);
 }
 
 static void draw_bt_rune(float cx, float cy, float k, uint32_t c, float a) {
@@ -2628,11 +2647,11 @@ static void detail_update(float dt) {
       }
       static int last_px = -1;
       const int px = (int)(176.0f * jet_clamp01(pl_pos / plen));
-      if (px != last_px && !pl_vol_open) { last_px = px; jet_damage(24, 190, 216, 208); }
+      if (px != last_px && !pl_vol_open) { last_px = px; jet_damage(24, 200, 216, 220); }
       const int sec = (int)pl_pos;
       if (sec != pl_last_sec && !pl_vol_open) {
         pl_last_sec = sec;
-        jet_damage(24, 208, 216, 226);
+        jet_damage(24, 222, 216, 239);
       }
     }
     const char *title = pl_remote ? pl_rtitle : PL_TRACKS[pl_track].title;
@@ -2644,16 +2663,16 @@ static void detail_update(float dt) {
       if (pl_marq_wait > 0) pl_marq_wait -= dt;
       else {
         pl_marq += dt * 40.0f;
-        jet_damage(16, 54, 224, 96);
+        jet_damage(16, 112, 224, 168);
         if (pl_marq > tw + 40) pl_marq = 0, pl_marq_wait = 1.5f;
       }
     }
-    const bool seek_zone = !pl_vol_open && jet_finger.y > 186 && jet_finger.y < 214 &&
+    const bool seek_zone = !pl_vol_open && jet_finger.y > 198 && jet_finger.y < 232 &&
                            jet_finger.x > 20 && jet_finger.x < 220;
     if (!pl_seek_drag && jet_finger.pressed && seek_zone) pl_seek_drag = true;
     if (pl_seek_drag && (jet_finger.down || jet_finger.pressed)) {
       pl_seek_frac = jet_clamp01((jet_finger.x - MP_BAR_X0) / (float)(MP_BAR_X1 - MP_BAR_X0));
-      jet_damage(16, 188, 224, 226);
+      jet_damage(16, 198, 224, 239);
     }
     if (pl_seek_drag && jet_finger.released) {
       pl_seek_drag = false;
@@ -2662,7 +2681,7 @@ static void detail_update(float dt) {
       pl_last_sec = (int)pl_pos;
       if (pl_remote) ble_media_send_seek((int)(pl_pos * 1000.0f));
       haptics_tick();
-      jet_damage(16, 188, 224, 226);
+      jet_damage(16, 198, 224, 239);
     }
     if (pl_vol_open) {
       if (!pl_vol_drag && jet_finger.pressed && jet_finger.y > 112 && jet_finger.y < 166 &&
@@ -2722,10 +2741,10 @@ static void detail_update(float dt) {
         jet_damage_all();
         return;
       }
-      if (near(MP_PLAY_X, MP_PLAY_Y, 38)) {
+      if (near(MP_PLAY_X, MP_PLAY_Y, 34)) {
         music_play = !music_play;
         if (pl_remote) ble_media_send("media_play_pause");
-        jet_damage(80, 112, 160, 188);
+        jet_damage(84, 156, 156, 210);
       } else if (near(120 - MP_SIDE_DX, MP_PLAY_Y, 32)) {
         if (pl_remote) ble_media_send("media_prev");
         else { pl_goto(pl_track - 1); jet_damage_all(); }
