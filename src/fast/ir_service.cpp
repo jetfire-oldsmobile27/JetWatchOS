@@ -7,6 +7,7 @@
 #include <IRsend.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
+#include <freertos/idf_additions.h>
 #include <freertos/task.h>
 
 #include "gfx/jet.h"
@@ -55,7 +56,9 @@ void ir_begin() {
   if (s_q) return;
   s_q = xQueueCreate(8, sizeof(IrCmd));
   if (!s_q) { JET_LOG("ir: queue failed\n"); return; }
-  xTaskCreatePinnedToCore(ir_task, "ir", 8192, nullptr, 8, nullptr, 0);
+  BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(ir_task, "ir", 8192, nullptr, 8, nullptr, 0,
+                                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (ok != pdPASS) xTaskCreatePinnedToCore(ir_task, "ir", 8192, nullptr, 8, nullptr, 0);
   JET_LOG("ir: task on GPIO%d\n", IR_PIN);
 }
 

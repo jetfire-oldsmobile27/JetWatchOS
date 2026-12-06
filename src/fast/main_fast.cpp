@@ -18,6 +18,7 @@
 #include "about_service.h"
 #include "ir_app.h"
 #include "ir_service.h"
+#include "wifi_service.h"
 #include <Preferences.h>
 #include <esp_heap_caps.h>
 #include <ctype.h>
@@ -67,6 +68,7 @@ enum AppId {
   APP_ALARM,
   APP_IR,
   APP_FLASHLIGHT,
+  APP_PC,
   APP_ABOUT,
   APP_N
 };
@@ -81,6 +83,7 @@ static const AppDef APPS[APP_N] = {
     {"Будильник", "07:00 · выкл", C_ACCENT, 7},
     {"Пульт", "Инфракрасный", 0xE0A030, 8},
     {"Фонарик", "Максимальная яркость", 0xFFE082, 9},
+    {"ПК", "Wi-Fi пульт", 0x6DD58C, 11},
     {"Об устройстве", "Процессор и память", C_TEXT2, 10},
 };
 
@@ -102,6 +105,7 @@ static void flashlight_leave();
 static void go(int to) {
   if (trans_active || to == screen) return;
   if (screen == SC_FLASHLIGHT && to != SC_FLASHLIGHT) flashlight_leave();
+  if (screen == SC_DETAIL && to != SC_DETAIL && wifi_app_state() != WIFI_APP_OFF) wifi_app_leave();
   trans_horizontal = false;
   JET_LOG("go %d -> %d (app %d)\n", screen, to, detail_app);
   trans_active = true;
@@ -681,6 +685,11 @@ static void draw_icon(int id, float cx, float cy, uint32_t c, float a) {
       jet_triangle(cx - 4, cy - 3, cx - 4, cy + 3, cx - 10, cy, c, a);
       jet_line(cx + 6, cy - 8, cx + 11, cy - 12, 1.4f, c, a);
       jet_line(cx + 8, cy - 2, cx + 13, cy - 2, 1.4f, c, a);
+      break;
+    case 11:  // ПК
+      jet_rrect(cx - 9, cy - 7, cx + 9, cy + 3, 2, c, a);
+      jet_line(cx - 5, cy + 8, cx + 5, cy + 8, 2, c, a);
+      jet_line(cx, cy + 3, cx, cy + 8, 1.6f, c, a);
       break;
     default:  // инфо
       jet_ring(cx, cy, 9, 1.8f, 1, c, 0, a);
@@ -1575,6 +1584,33 @@ static void draw_about(float a, float dy) {
   jet_clip_clear();
 }
 
+static void draw_detail_pc(float a, float dy) {
+  const int st = wifi_app_state();
+  const bool conn = st == WIFI_APP_CONNECTED;
+  const uint32_t dot = conn ? 0x34C759 : 0xFF453A;  // красный, пока нет IP
+  jet_circle(212, 30 + dy, 7, dot, a);
+  if (conn) jet_circle(212, 30 + dy, 12, dot, 0.18f * a);
+
+  const char *stt = wifi_app_status();
+  const int sw = jet_text_width(jet_font_12, stt);
+  const float ssc = sw > 210 ? 210.0f / sw : 1.0f;
+  jet_text(jet_font_12, stt, 120, 54 + dy, conn ? 0x6DD58C : (st == WIFI_APP_CONNECTING ? 0xFFB300 : 0xFF8A80), a, 1, -1, ssc);
+  const char *res = wifi_app_result();
+  if (res && res[0]) {
+    const int rw = jet_text_width(jet_font_12, res);
+    const float rsc = rw > 210 ? 210.0f / rw : 1.0f;
+    jet_text(jet_font_12, res, 120, 74 + dy, C_TEXT3, a, 1, -1, rsc);
+  }
+
+  // Две крупные кнопки. Пока нет зелёной точки, GET не отправляется.
+  const uint32_t on_bg = conn ? 0x1E7A3C : 0x232326;
+  const uint32_t off_bg = conn ? 0x7A2424 : 0x232326;
+  jet_rrect(24, 96 + dy, 216, 156 + dy, 18, on_bg, a);
+  text_mid(jet_font_16, "Включить ПК", 120, 126 + dy, conn ? 0xFFFFFF : 0x77777E, a, on_bg);
+  jet_rrect(24, 168 + dy, 216, 228 + dy, 18, off_bg, a);
+  text_mid(jet_font_16, "Выключить ПК", 120, 198 + dy, conn ? 0xFFFFFF : 0x77777E, a, off_bg);
+}
+
 static void draw_detail(float a, float dy) {
   if (a <= 0.002f) return;
   // кнопка назад: выше и стрелка по центру кружка
@@ -1604,6 +1640,7 @@ static void draw_detail(float a, float dy) {
     case APP_NOTIF: draw_detail_notifications(a, dy); break;
     case APP_ALARM: draw_detail_alarm(a, dy); break;
     case APP_IR: ir_app_draw(a, dy); break;
+    case APP_PC: draw_detail_pc(a, dy); break;
     default: break;
   }
 }
@@ -1693,6 +1730,7 @@ static void pl_goto(int i) {
 }
 
 static void open_app(int i) {
+  if (screen == SC_DETAIL && i != APP_PC && wifi_app_state() != WIFI_APP_OFF) wifi_app_leave();
   if (i == 0) {
     ui_back();
     return;
@@ -1700,6 +1738,7 @@ static void open_app(int i) {
   detail_app = i;
   if (i == APP_ABOUT) { about_open(); return; }
   if (i == APP_FLASHLIGHT) { flashlight_enter(); return; }
+  if (i == APP_PC) { wifi_app_enter(); detail_app = APP_PC; go(SC_DETAIL); return; }
   if (i == APP_TIMER) timer_run = false;
   if (i == APP_STEPS) steps_anim = 0;
   if (i == APP_IR) { ir_app_enter(); detail_app = APP_IR; go(SC_DETAIL); return; }
@@ -2090,6 +2129,27 @@ static void detail_update(float dt) {
       alarm_set_enabled(!alarm_enabled());
       haptics_click();
       jet_damage(20, 202, 220, 240);
+    }
+  }
+  if (detail_app == APP_PC) {
+    static uint32_t pc_seen;
+    if (wifi_app_version() != pc_seen) {
+      pc_seen = wifi_app_version();
+      jet_damage(0, 48, JET_W - 1, 238);
+    }
+    if (jet_finger.tap) {
+      const float y = jet_finger.y;
+      const bool can = wifi_app_state() == WIFI_APP_CONNECTED;
+      if (y > 96 && y < 156) {
+        if (wifi_app_send("/push-power-button")) haptics_click();
+        else haptics_bump();
+        jet_damage(20, 50, 220, 240);
+      } else if (y > 168 && y < 228) {
+        if (wifi_app_send("/turn-off-pc-immidiatelly")) haptics_click();
+        else haptics_bump();
+        jet_damage(20, 50, 220, 240);
+      }
+      (void)can;
     }
   }
   if (detail_app == APP_PHONE) {
@@ -2626,6 +2686,7 @@ static void update(float dt) {
     swipe_x += (swipe_commit ? speed : -speed) * dt;
     if (swipe_x >= JET_W) {
       if (screen == SC_FLASHLIGHT && swipe_target != SC_FLASHLIGHT) flashlight_leave();
+      if (screen == SC_DETAIL && swipe_target != SC_DETAIL && wifi_app_state() != WIFI_APP_OFF) wifi_app_leave();
       if (swipe_target != screen) screen = swipe_target;
       swipe_back = false;
       swipe_close = false;
@@ -2723,6 +2784,7 @@ void setup() {
   alarm_begin();
   haptics_begin();
   ir_begin();
+  wifi_app_begin();
   haptics_enabled(vibro_on);
   JET_LOG("haptics: enabled %d\n", vibro_on ? 1 : 0);
   clock_update();
@@ -2812,6 +2874,9 @@ static void serial_cmd() {
         break;
       case 'g':
         open_app(APP_FLASHLIGHT);
+        break;
+      case 'w':
+        open_app(APP_PC);
         break;
       case 'T':
         tm_mode = tm_mode ? 0 : 1;
@@ -2932,6 +2997,13 @@ void loop() {
   }
   alarm_tick();
   ble_service_tick();
+  {
+    const int ws = wifi_app_state();
+    const bool keep = detail_app == APP_PC &&
+                      (screen == SC_DETAIL || (trans_active && trans_to == SC_DETAIL));
+    if (ws != WIFI_APP_OFF && ws != WIFI_APP_STOPPING && !keep) wifi_app_leave();
+  }
+  wifi_app_tick();
   ble_service_poll();
   jet_loop();
 }

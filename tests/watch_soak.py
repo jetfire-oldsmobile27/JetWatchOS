@@ -296,6 +296,7 @@ STEPS = [
     ("about-battery", "!h", 4.0),
     ("ir-tv", "!r", 4.0),
     ("ir-ac", "!E", 4.0),
+    ("pc-wifi", "!w", 5.0),
     ("flashlight", "!g", 3.0),
     ("back-list", "!l", 3.0),
 ]
