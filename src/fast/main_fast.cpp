@@ -575,6 +575,11 @@ static uint16_t disp_timeout_s = 30;
 static bool sound_on = true;
 static bool vibro_on = true;
 static bool sw_steps_on = false;
+static bool wave_wake_on = false;
+static bool wave_wake_req;
+static bool wave_init;
+static uint32_t wave_last, wave_motion_at, wave_pose_at;
+static float wave_g;
 static uint32_t splash_until = 0xFFFFFFFE;
 static bool splash_active = true;
 static bool face_clear_needed = true;
@@ -619,6 +624,7 @@ static void save_ui() {
   ui_prefs.putBool("sound", sound_on);
   ui_prefs.putBool("vib", vibro_on);
   ui_prefs.putBool("swstep", sw_steps_on);
+  ui_prefs.putBool("wave", wave_wake_on);
   ui_prefs.putUShort("chg", charge_ma);
 }
 
@@ -991,13 +997,14 @@ static void draw_detail_settings(float a, float dy) {
   jet_text(jet_font_16, "Экран", 30, 118 + dy, C_TEXT, a, 0, 0);
   jet_text(jet_font_16, timeout_text(disp_timeout_s), 210, 118 + dy, C_TEXT2, a, 2, 0);
 
-  jet_text(jet_font_16, "Звук касаний", 30, 150 + dy, C_TEXT, a, 0, 0);
-  draw_switch(180, 138 + dy, sound_on, a);
-  jet_text(jet_font_16, "Вибрация", 30, 180 + dy, C_TEXT, a, 0, 0);
-  draw_switch(180, 168 + dy, vibro_on, a);
-  jet_text(jet_font_16, "Шагомер", 30, 204 + dy, C_TEXT, a, 0, 0);
-  jet_text(jet_font_12, "программный", 30, 224 + dy, C_TEXT2, a, 0, 0);
-  draw_switch(180, 202 + dy, sw_steps_on, a);
+  jet_text(jet_font_16, "Звук касаний", 30, 144 + dy, C_TEXT, a, 0, 0);
+  draw_switch(180, 132 + dy, sound_on, a);
+  jet_text(jet_font_16, "Вибрация", 30, 170 + dy, C_TEXT, a, 0, 0);
+  draw_switch(180, 158 + dy, vibro_on, a);
+  jet_text(jet_font_16, "Шагомер", 30, 196 + dy, C_TEXT, a, 0, 0);
+  draw_switch(180, 184 + dy, sw_steps_on, a);
+  jet_text(jet_font_12, "Пробуждение взмахом", 30, 222 + dy, C_TEXT2, a, 0, 0);
+  draw_switch(180, 210 + dy, wave_wake_on, a);
 }
 
 static void draw_detail_timer(float a, float dy) {
@@ -2086,23 +2093,30 @@ static void detail_update(float dt) {
         disp_timeout_s = TIMEOUTS[timeout_idx];
         save_ui();
         jet_damage(20, 104, 220, 142);
-      } else if (x > 168 && x < 232 && y > 124 && y < 158) {
+      } else if (x > 168 && x < 232 && y > 124 && y < 156) {
         sound_on = !sound_on;
         save_ui();
-        jet_damage(168, 124, 232, 160);
-      } else if (x > 168 && x < 232 && y > 158 && y < 194) {
+        jet_damage(168, 124, 232, 158);
+      } else if (x > 168 && x < 232 && y > 156 && y < 188) {
         vibro_on = !vibro_on;
         haptics_enabled(vibro_on);
         JET_LOG("haptics: enabled %d\n", vibro_on ? 1 : 0);
         if (vibro_on) haptics_click();
         save_ui();
-        jet_damage(168, 158, 232, 194);
-      } else if (x > 168 && x < 232 && y > 194 && y < 238) {
+        jet_damage(168, 156, 232, 190);
+      } else if (x > 168 && x < 232 && y > 182 && y < 208) {
         sw_steps_on = !sw_steps_on;
         steps_sw_enabled(sw_steps_on);
         if (vibro_on) haptics_click();
         save_ui();
-        jet_damage(0, 194, 239, 239);
+        jet_damage(0, 182, 239, 210);
+      } else if (x > 168 && x < 232 && y > 206 && y < 238) {
+        wave_wake_on = !wave_wake_on;
+        wave_init = false;
+        if (vibro_on) haptics_click();
+        save_ui();
+        JET_LOG("wake: wave %s\n", wave_wake_on ? "on" : "off");
+        jet_damage(0, 206, 239, 239);
       }
     }
     if (jet_finger.released) save_ui();
@@ -2668,6 +2682,46 @@ static void about_update(float dt) {
     }
   }
 }
+static void wave_wake_tick() {
+  if (!wave_wake_on || jet_display_is_on()) {
+    wave_init = false;
+    wave_motion_at = wave_pose_at = 0;
+    return;
+  }
+  const uint32_t now = jet_ms();
+  if (now - wave_last < 40) return;  // 25 Гц опроса только при погашенном экране
+  wave_last = now;
+  float ax, ay, az;
+  if (!steps_accel(ax, ay, az)) return;
+  const float m = sqrtf(ax * ax + ay * ay + az * az);
+  if (!wave_init) {
+    wave_init = true;
+    wave_g = m;
+    return;
+  }
+  const float d = m - wave_g;
+  wave_g += d * 0.05f;
+  // 1) динамика взмаха, 2) после него экран в положении «перед лицом»:
+  // верх часов поднят (ay > 0.35), плоскость не лежит на столе (az < 0.55).
+  if (fabsf(d) > 0.28f) {
+    wave_motion_at = now;
+    wave_pose_at = 0;
+  }
+  const bool face_pose = ay > 0.35f && az < 0.55f && az > -0.80f;
+  if (wave_motion_at && now - wave_motion_at < 1200 && face_pose) {
+    if (!wave_pose_at) wave_pose_at = now;
+    if (now - wave_pose_at > 150) {
+      wave_wake_req = true;
+      wave_motion_at = wave_pose_at = 0;
+      wave_init = false;
+      JET_LOG("wake: wave gesture\n");
+    }
+  } else {
+    wave_pose_at = 0;
+  }
+  if (wave_motion_at && now - wave_motion_at > 1500) wave_motion_at = 0;
+}
+
 static void update(float dt) {
   if (splash_active) {
     if (jet_ms() >= splash_until) {
@@ -2680,6 +2734,18 @@ static void update(float dt) {
       JET_LOG("splash: end\n");
     }
     return;
+  }
+  if (wave_wake_req) {
+    wave_wake_req = false;
+    if (!jet_display_is_on()) {
+      apply_deep_fallback();
+      jet_display_on(true);
+      last_activity = jet_ms();
+      swallow_touch = true;
+      face_clear_needed = true;
+      jet_damage_all();
+      JET_LOG("display: wake on wave\n");
+    }
   }
   if (jet_finger.pressed) back_used = false;
   // уведомления из BLE-задачи: очередь разбираем здесь, в задаче кадров
@@ -2822,7 +2888,7 @@ static void update(float dt) {
     last_activity = jet_ms();
   }
   if (!disp_on) {
-    if (boot || jet_touch_present()) {
+    if (boot || (!wave_wake_on && jet_touch_present())) {
       apply_deep_fallback();
       jet_display_on(true);
       last_activity = jet_ms();
@@ -3081,6 +3147,7 @@ void setup() {
   sound_on = ui_prefs.getBool("sound", true);
   vibro_on = ui_prefs.getBool("vib", true);
   sw_steps_on = ui_prefs.getBool("swstep", false);
+  wave_wake_on = ui_prefs.getBool("wave", false);
   charge_ma = ui_prefs.getUShort("chg", 200);
   charge_end_at = (time_t)ui_prefs.getULong64("chgend", 0);
   if (charge_ma != 100 && charge_ma != 200 && charge_ma != 300 && charge_ma != 400) charge_ma = 200;
@@ -3335,6 +3402,7 @@ void loop() {
   }
   steps_tick();
   steps_sw_tick();
+  wave_wake_tick();
   about_tick();
   static uint32_t sys_at = 0;
   if (millis() - sys_at >= 5000) {
