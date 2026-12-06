@@ -38,6 +38,32 @@ All registers, code, config stream, old-firmware init and logs are in the
 appendices below. The rest of this document still describes the original
 investigation and is useful as history.
 
+
+## 0b. Final result: Wire1 migration also did not wake the counter
+
+The entire shared I2C peripheral set (AXP2101, PCF8563, BMA423, DRV2605) was
+moved from ESP-IDF `i2c_master` to Arduino **Wire1 (I2C1, 400 kHz)**; touch stayed
+on i2c_master I2C0. The BMA init then matched the old dump exactly:
+
+```text
+fc=01/38  pconf=0x02  imap=6E/00/00  remap=81/01  acc=A9/01
+```
+
+with no soft reset, second `configAccelerometer()`, GPIO14 pose-edge ISR, 1 MHz
+during init then 400 kHz, and ALDO4/DC3 rails enabled as in the old firmware.
+After a cold power cycle and 40–60 steps: **`raw=0`, irq=0**.
+
+Conclusion: even the same transport (`Wire` semantics) and identical registers
+do not make the fast firmware count on this unit, while the old `twatchs3` firmware
+on the same watch produced `raw=18` after cold boot. The remaining difference is
+below the level reproduced here (timing of the very first accesses, BMA NVM/NVM
+calibration, power-rail sequencing, or a chip state that only the old full boot
+happens to create). A logic-analyzer capture of both boots on SDA10/SCL11 is the
+only reliable way to find it.
+
+The experimental Wire migration was reverted; the project is back on the stable
+i2c_master fast build. Software pedometer remains available as an opt-in fallback.
+
 ## 1. Problem statement
 
 On **LilyGo T-Watch S3 Plus** (ESP32-S3, 240x240 ST7789, BMA423 accelerometer, AXP2101,
