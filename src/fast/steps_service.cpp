@@ -95,6 +95,15 @@ static bool bma_feat_select0(uint8_t addr) {
   return bma_io(addr, 0x5B, &z, 1, true, true) && bma_io(addr, 0x5C, &z, 1, true, true);
 }
 
+static bool bma_aps(uint8_t addr, bool on) {
+  uint8_t v = 0;
+  if (!bma_io(addr, 0x7C, &v, 1, true, false)) return false;
+  v = on ? (uint8_t)(v | 0x01) : (uint8_t)(v & ~0x01);
+  const bool ok = bma_io(addr, 0x7C, &v, 1, true, true);
+  delay(1);
+  return ok;
+}
+
 static bool bma_feat_setup(uint8_t addr) {
   // Окно feature-config задаётся 0x5B/0x5C; читать 64 байта нужно ОДНИМ
   // burst-транзакцией, иначе BMA423 отдаёт не тот участок (и нули).
@@ -174,6 +183,14 @@ bool steps_begin() {
   bma_io(addr, 0x1C, &ist0, 1, true, false);
   bma_io(addr, 0x1D, &ist1, 1, true, false);
   JET_LOG("steps: regs pwr=%02X acc=%02X/%02X int=%02X/%02X\n", pwr, ac0, ac1, ist0, ist1);
+  // Bosch reference keeps APS enabled after config; latch IRQ so the 500 ms
+  // poll can actually see a step-status bit.
+  uint8_t latch = 1;
+  bma_io(addr, 0x55, &latch, 1, true, true);
+  bma_aps(addr, true);
+  uint8_t pconf2 = 0;
+  bma_io(addr, 0x7C, &pconf2, 1, true, false);
+  JET_LOG("steps: after APS latch=%u pconf=0x%02X\n", latch, pconf2);
 
   s_prefs.begin("steps", false);
   s_day = s_prefs.getInt("day", -1);
@@ -367,21 +384,22 @@ void steps_dump() {
   if (!s_dev) return;
   const uint8_t addr = 0;  // используется для адреса окна ниже
   uint8_t fc[64] = {};
+  uint8_t pconf = 0;
+  bma_io(addr, 0x7C, &pconf, 1, true, false);
+  const bool ap = (pconf & 0x01) != 0;
+  if (ap) bma_aps(addr, false);
   bma_feat_select0(addr);
   const bool fcr = bma_io(addr, 0x5E, fc, 64, true, false);
-  uint8_t imap[3] = {}, io = 0, init = 0, pconf = 0, pctrl = 0;
-  const uint8_t r56 = 0x56;
+  if (ap) bma_aps(addr, true);
+  uint8_t imap[3] = {}, io = 0, init = 0, pctrl = 0;
   bma_io(addr, 0x56, imap, 3, true, false);
   bma_io(addr, 0x53, &io, 1, true, false);
   bma_io(addr, 0x59, &init, 1, true, false);
-  bma_io(addr, 0x7C, &pconf, 1, true, false);
   bma_io(addr, 0x7D, &pctrl, 1, true, false);
-  JET_LOG("steps: dump fc_ok=%d fc36=%02X fc37=%02X remap=%02X/%02X\n",
-          fcr, fc[0x36], fc[0x37], fc[0x00], fc[0x01]);
+  JET_LOG("steps: dump fc_ok=%d fc36=%02X fc37=%02X remap=%02X/%02X cfgid=%02X/%02X\n",
+          fcr, fc[0x36], fc[0x37], fc[0x3E], fc[0x3F], fc[0x3C], fc[0x3D]);
   JET_LOG("steps: dump imap=%02X/%02X/%02X io=0x%02X init=0x%02X pconf=0x%02X pctrl=0x%02X\n",
           imap[0], imap[1], imap[2], io, init, pconf, pctrl);
-  // шаги-параметры (смещение 0x04..0x2F) коротко
   JET_LOG("steps: dump p04..p0f=%02X %02X %02X %02X %02X %02X %02X %02X\n",
           fc[0x04], fc[0x06], fc[0x08], fc[0x0A], fc[0x0C], fc[0x0E], fc[0x10], fc[0x12]);
-  (void)r56;
 }
