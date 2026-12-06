@@ -58,6 +58,11 @@ void jet_damage_f(float x0, float y0, float x1, float y1) {
   jet_damage((int)floorf(x0) - 1, (int)floorf(y0) - 1, (int)ceilf(x1) + 1, (int)ceilf(y1) + 1);
 }
 
+void jet_snapshot(uint16_t *dst) {
+  if (dst) memcpy(dst, jfb, (size_t)JET_W * JET_H * 2);
+}
+
+
 void jet_damage_all() {
   jet_damage(0, 0, JET_W - 1, JET_H - 1);
 }

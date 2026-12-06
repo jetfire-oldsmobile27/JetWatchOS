@@ -17,6 +17,7 @@
 #include "album_art.h"
 #include "about_service.h"
 #include <Preferences.h>
+#include <esp_heap_caps.h>
 #include <ctype.h>
 
 #include <stdio.h>
@@ -67,12 +68,15 @@ static const int APP_N = sizeof(APPS) / sizeof(APPS[0]);
 
 // ---------------- переходы ----------------
 static bool trans_active;
+static bool trans_horizontal;
+static uint16_t *trans_snap;
 static int trans_from, trans_to;
 static float trans_t;
 #define TRANS_DUR 0.26f
 
 static void go(int to) {
   if (trans_active || to == screen) return;
+  trans_horizontal = false;
   JET_LOG("go %d -> %d (app %d)\n", screen, to, detail_app);
   trans_active = true;
   trans_from = screen;
@@ -80,6 +84,13 @@ static void go(int to) {
   trans_t = 0;
   haptics_bump();
   // повреждения поставит update по мере въезда нового экрана: старый не стираем
+}
+
+static void about_back() {
+  if (!trans_snap) trans_snap = (uint16_t *)heap_caps_malloc((size_t)JET_W * JET_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (trans_snap) jet_snapshot(trans_snap);
+  go(SC_DETAIL);
+  trans_horizontal = trans_snap != nullptr && trans_active;
 }
 
 // ---------------- время ----------------
@@ -533,6 +544,7 @@ static volatile int bt_req;  // 1 — включить, 2 — отмена, 3 �
 
 static uint8_t battery_pct = 100;
 static uint32_t battery_at;
+static float steps_anim;
 
 static float list_max() {
   const float content = APP_N * 74.0f - 10.0f;
@@ -675,21 +687,67 @@ static void draw_list(float a, float dy) {
   jet_clip_clear();
 }
 
+static void steps_day_label(int32_t key, char *out, int n) {
+  const int year = key / 400, yday = key % 400;
+  struct tm t = {};
+  t.tm_year = year - 1900;
+  t.tm_mon = 0;
+  t.tm_mday = 1;
+  t.tm_hour = 12;
+  time_t tt = mktime(&t);
+  if (tt < 0) { strlcpy(out, "--", n); return; }
+  tt += (time_t)yday * 86400;
+  struct tm r;
+  localtime_r(&tt, &r);
+  static const char *const wd[7] = {"Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"};
+  strlcpy(out, wd[r.tm_wday], n);
+}
+
 static void draw_detail_steps(float a, float dy) {
-  const float cx = 120, cy = 150 + dy;
   const uint32_t n = steps_today();
-  const float p = jet_clamp01(n / 10000.0f);
-  jet_ring(cx, cy, 66, 7, 0, 0, C_TRACK, a);
-  jet_ring(cx, cy, 66, 7, p, C_ACCENT, 0, a);
-  char b[16];
+  char b[32];
   snprintf(b, sizeof(b), "%lu", (unsigned long)n);
-  text_mid(jet_font_40, b, cx, cy - 6, C_TEXT, a);
-  jet_text(jet_font_12, "из 10 000", cx, cy + 20, C_TEXT2, a, 1);
-  jet_text(jet_font_16, "Сегодня", 120, 56 + dy, C_TEXT2, a, 1, 0);
-  char foot[32];
-  if (n >= 10000) snprintf(foot, sizeof(foot), "Цель достигнута");
-  else snprintf(foot, sizeof(foot), "Осталось %lu", (unsigned long)(10000 - n));
-  jet_text(jet_font_12, foot, 120, 226 + dy, C_TEXT3, a, 1);
+  text_mid(jet_font_40, b, 120, 84 + dy, C_TEXT, a);
+  jet_text(jet_font_12, "из 10 000", 120, 112 + dy, C_TEXT3, a, 1, -1);
+  jet_text(jet_font_12, "Сегодня", 120, 54 + dy, C_TEXT2, a, 1, -1);
+
+  int32_t hk[16];
+  uint32_t hc[16];
+  const int nr = steps_history(hk, hc, 16);
+  const time_t now = time(nullptr);
+  uint32_t shown[7] = {0};
+  char lab[7][8] = {};
+  uint32_t mx = 10000;
+  for (int i = 0; i < 7; i++) {
+    const time_t tt = now - (time_t)(6 - i) * 86400;
+    struct tm r;
+    localtime_r(&tt, &r);
+    const int32_t key = (int32_t)(r.tm_year + 1900) * 400 + r.tm_yday;
+    for (int j = 0; j < nr; j++)
+      if (hk[j] == key) { shown[i] = hc[j]; break; }
+    if (i == 6) shown[i] = n;
+    static const char *const wd[7] = {"Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"};
+    strlcpy(lab[i], wd[r.tm_wday], sizeof(lab[i]));
+    if (shown[i] > mx) mx = shown[i];
+  }
+
+  const float top = 132 + dy, bot = 198 + dy;
+  const float goal_y = bot - (bot - top) * (10000.0f / (mx * 1.08f));
+  for (int x = 22; x < 218; x += 10)
+    jet_line(x, goal_y, x + 5, goal_y, 1.2f, 0x5A5A60, a);
+  const float slot = 196.0f / 7.0f;
+  for (int i = 0; i < 7; i++) {
+    const float x = 22 + i * slot + slot * 0.5f;
+    const float h = (bot - top) * (shown[i] / (mx * 1.08f)) * steps_anim;
+    if (h > 1.5f) {
+      const uint32_t col = (i == 6) ? C_ACCENT : (shown[i] >= 10000 ? C_GREEN : 0x5A6B9A);
+      jet_rrect(x - 8, bot - h, x + 8, bot, 5, col, a);
+    }
+    jet_text(jet_font_12, lab[i], x, 204 + dy, i == 6 ? C_TEXT2 : C_TEXT3, a, 1, -1);
+  }
+  if (n >= 10000) snprintf(b, sizeof(b), "Цель достигнута");
+  else snprintf(b, sizeof(b), "Осталось %lu", (unsigned long)(10000 - n));
+  jet_text(jet_font_12, b, 120, 222 + dy, C_TEXT3, a, 1, -1);
 }
 
 static void draw_switch(float x, float y, bool on, float a) {
@@ -717,9 +775,10 @@ static void draw_detail_settings(float a, float dy) {
   jet_text(jet_font_16, "Вибрация", 30, 186 + dy, C_TEXT, a, 0, 0);
   draw_switch(180, 174 + dy, vibro_on, a);
 
-  jet_text(jet_font_16, "Об устройстве", 30, 220 + dy, C_TEXT, a, 0, 0);
-  jet_line(214, 212 + dy, 222, 220 + dy, 2, C_TEXT2, a);
-  jet_line(222, 220 + dy, 214, 228 + dy, 2, C_TEXT2, a);
+  jet_rrect(20, 206 + dy, 220, 236 + dy, 12, 0x1E1E22, a);
+  jet_text(jet_font_16, "Об устройстве", 30, 216 + dy, C_TEXT, a, 0, 0x1E1E22);
+  jet_line(208, 213 + dy, 216, 221 + dy, 2, C_TEXT2, a);
+  jet_line(216, 221 + dy, 208, 229 + dy, 2, C_TEXT2, a);
 }
 
 static void draw_detail_timer(float a, float dy) {
@@ -1187,6 +1246,7 @@ static JetSpring about_s;
 static bool about_drag;
 static float about_last_y, about_last_scroll;
 static uint32_t about_seen_ver, about_seen_mver;
+static int about_detail = -1;
 static JetSpring about_msx, about_msy;
 
 static float about_max_scroll() {
@@ -1205,6 +1265,7 @@ static void about_open() {
   about_msy.x = about_msy.target = d.ay;
   about_seen_ver = about_version();
   about_seen_mver = about_motion_version();
+  about_detail = -1;
   detail_app = 2;
   go(SC_ABOUT);
 }
@@ -1248,15 +1309,21 @@ static void about_icon(int k, float x, float y, uint32_t c, float a) {
   }
 }
 
-static void about_card(int k, float y, float a) {
+static const char *const ABOUT_NAMES[5] = {"Процессор", "Память", "Батарея", "Движение", "Температура"};
+
+static void about_card(int k, float y, float a, float sc) {
   const AboutData &d = about_data();
   static const uint32_t col[5] = {C_ACCENT, C_BLUE, C_GREEN, 0xF04A2A, 0xFFB067};
-  static const char *const name[5] = {"Процессор", "Память", "Батарея", "Движение", "Температура"};
+  const char *const *name = ABOUT_NAMES;
   const uint32_t c = col[k];
-  jet_rrect(8, y, 232, y + AB_CARD_H, 18, 0x17171A, a);
-  jet_circle(30, y + 24, 14, c, 0.16f * a);
-  about_icon(k, 30, y + 24, c, a);
-  jet_text(jet_font_12, name[k], 54, y + 14, C_TEXT2, a, 0, 0x17171A);
+  const float cx = 120, cy = y + AB_CARD_H * 0.5f;
+  auto X = [&](float dx) { return cx + dx * sc; };
+  auto Y = [&](float dy) { return cy + dy * sc; };
+
+  jet_rrect(X(-112), Y(-45), X(112), Y(45), 18 * sc, 0x17171A, a);
+  jet_circle(X(-90), Y(-21), 14 * sc, c, 0.16f * a);
+  about_icon(k, X(-90), Y(-21), c, a);
+  jet_text(jet_font_12, name[k], X(-66), Y(-31), C_TEXT2, a, 0, 0x17171A, sc);
 
   char val[24], sub[40];
   if (k == 0) {
@@ -1265,8 +1332,8 @@ static void about_card(int k, float y, float a) {
     snprintf(sub, sizeof(sub), "CPU0 %d%% · CPU1 %d%%", l0, l1);
     float hi = 20;
     for (int i = 0; i < d.hist_n; i++) hi = fmaxf(hi, fmaxf(d.cpu0_hist[i], d.cpu1_hist[i]) * 1.2f);
-    about_chart(118, y + 18, 222, y + 62, d.cpu1_hist, d.hist_n, 0, hi, 0xFFD3A8, 0.65f * a);
-    about_chart(118, y + 18, 222, y + 62, d.cpu0_hist, d.hist_n, 0, hi, c, a);
+    about_chart(X(-2), Y(-27), X(102), Y(17), d.cpu1_hist, d.hist_n, 0, hi, 0xFFD3A8, 0.65f * a);
+    about_chart(X(-2), Y(-27), X(102), Y(17), d.cpu0_hist, d.hist_n, 0, hi, c, a);
   } else if (k == 1) {
     const uint32_t used = d.heap_total - d.heap_free;
     snprintf(val, sizeof(val), "%u КБ", (unsigned)(d.heap_free / 1024));
@@ -1275,43 +1342,113 @@ static void about_card(int k, float y, float a) {
              (unsigned)(100 * (d.ps_total - d.ps_free) / fmaxf(1, (float)d.ps_total)));
     const float ru = jet_clamp01(used / fmaxf(1, (float)d.heap_total));
     const float pu = jet_clamp01((d.ps_total - d.ps_free) / fmaxf(1, (float)d.ps_total));
-    jet_text(jet_font_12, "RAM", 112, y + 25, C_TEXT3, a, 0, 0x17171A);
-    jet_rrect(140, y + 28, 222, y + 35, 3.5f, 0x2B2B31, a);
-    jet_rrect(140, y + 28, 140 + 82 * ru, y + 35, 3.5f, C_BLUE, a);
-    jet_text(jet_font_12, "PS", 112, y + 49, C_TEXT3, a, 0, 0x17171A);
-    jet_rrect(140, y + 52, 222, y + 59, 3.5f, 0x2B2B31, a);
-    jet_rrect(140, y + 52, 140 + 82 * pu, y + 59, 3.5f, 0xFFB3AB, a);
+    jet_text(jet_font_12, "RAM", X(-8), Y(-19), C_TEXT3, a, 0, 0x17171A, sc);
+    jet_rrect(X(20), Y(-16), X(102), Y(-9), 3.5f * sc, 0x2B2B31, a);
+    jet_rrect(X(20), Y(-16), X(20 + 82 * ru), Y(-9), 3.5f * sc, C_BLUE, a);
+    jet_text(jet_font_12, "PS", X(-8), Y(5), C_TEXT3, a, 0, 0x17171A, sc);
+    jet_rrect(X(20), Y(8), X(102), Y(15), 3.5f * sc, 0x2B2B31, a);
+    jet_rrect(X(20), Y(8), X(20 + 82 * pu), Y(15), 3.5f * sc, 0xFFB3AB, a);
   } else if (k == 2) {
     if (d.batt_ok && d.batt_present && d.batt_pct >= 0) snprintf(val, sizeof(val), "%d%%", d.batt_pct);
     else snprintf(val, sizeof(val), "--");
     snprintf(sub, sizeof(sub), "%.2f В · %s", d.batt_mv / 1000.0f, d.usb ? "USB" : (d.charging ? "заряд" : "батарея"));
     const float f = d.batt_pct < 0 ? 0 : d.batt_pct / 100.0f;
-    jet_ring(190, y + 41, 22, 6, 0, 0, 0x2B2B31, a);
-    jet_ring(190, y + 41, 22, 6, f, c, 0, a);
+    jet_ring(X(70), Y(-4), 22 * sc, 6 * sc, 0, 0, 0x2B2B31, a);
+    jet_ring(X(70), Y(-4), 22 * sc, 6 * sc, f, c, 0, a);
     if (d.charging || d.usb) {
-      jet_line(190, y + 32, 184, y + 44, 2, 0xFFFFFF, a);
-      jet_line(184, y + 44, 190, y + 44, 2, 0xFFFFFF, a);
-      jet_line(190, y + 44, 196, y + 36, 2, 0xFFFFFF, a);
+      jet_line(X(70), Y(-13), X(64), Y(-1), 2, 0xFFFFFF, a);
+      jet_line(X(64), Y(-1), X(70), Y(-1), 2, 0xFFFFFF, a);
+      jet_line(X(70), Y(-1), X(76), Y(-9), 2, 0xFFFFFF, a);
     }
   } else if (k == 3) {
     snprintf(val, sizeof(val), "%.2f g", d.g);
     const float tilt = atan2f(sqrtf(d.ax * d.ax + d.ay * d.ay), fabsf(d.az)) * 57.2958f;
     snprintf(sub, sizeof(sub), "наклон %d°", (int)(tilt + 0.5f));
-    jet_ring(190, y + 41, 24, 1.8f, 1, 0x3A3A42, 0, a);
-    jet_line(166, y + 41, 214, y + 41, 1.2f, 0x303038, a);
-    jet_line(190, y + 17, 190, y + 65, 1.2f, 0x303038, a);
-    float bx = fmaxf(-1.0f, fminf(1.0f, about_msx.x)) * 21, by = fmaxf(-1.0f, fminf(1.0f, about_msy.x)) * 21;
+    jet_ring(X(70), Y(-4), 24 * sc, 1.8f, 1, 0x3A3A42, 0, a);
+    jet_line(X(46), Y(-4), X(94), Y(-4), 1.2f, 0x303038, a);
+    jet_line(X(70), Y(-28), X(70), Y(20), 1.2f, 0x303038, a);
+    float bx = fmaxf(-1.0f, fminf(1.0f, about_msx.x)) * 21 * sc;
+    float by = fmaxf(-1.0f, fminf(1.0f, about_msy.x)) * 21 * sc;
     const float m = sqrtf(bx * bx + by * by);
-    if (m > 18) bx *= 18 / m, by *= 18 / m;
-    jet_circle(190 + bx, y + 41 + by, 7, c, a);
+    if (m > 18 * sc) bx *= 18 * sc / m, by *= 18 * sc / m;
+    jet_circle(X(70) + bx, Y(-4) + by, 7 * sc, c, a);
   } else {
     snprintf(val, sizeof(val), "%.1f°", d.temp_c);
     snprintf(sub, sizeof(sub), "сенсор BMA423");
-    about_chart(118, y + 18, 222, y + 62, d.temp_hist, d.hist_n, 20, 60, c, a);
+    about_chart(X(-2), Y(-27), X(102), Y(17), d.temp_hist, d.hist_n, 20, 60, c, a);
   }
 
-  jet_text(jet_font_24, val, 20, y + 36, C_TEXT, a, 0, 0x17171A);
-  jet_text(jet_font_12, sub, 20, y + 68, C_TEXT3, a, 0, 0x17171A);
+  jet_text(jet_font_24, val, X(-100), Y(-9), C_TEXT, a, 0, 0x17171A, sc);
+  jet_text(jet_font_12, sub, X(-100), Y(23), C_TEXT3, a, 0, 0x17171A, sc);
+}
+
+static void draw_about_detail(float a) {
+  const AboutData &d = about_data();
+  const int k = about_detail;
+  if (k < 0 || k >= 5) return;
+  const uint32_t c = (k == 0) ? C_ACCENT : (k == 1) ? C_BLUE : (k == 2) ? C_GREEN : (k == 3) ? 0xF04A2A : 0xFFB067;
+  char b[48];
+  if (k == 0) {
+    const int l0 = (int)(d.load0 + 0.5f), l1 = (int)(d.load1 + 0.5f);
+    snprintf(b, sizeof(b), "%d%%", (l0 + l1) / 2);
+    text_mid(jet_font_60, b, 120, 96, C_TEXT, a, -1);
+    snprintf(b, sizeof(b), "CPU0 %d%% · CPU1 %d%%", l0, l1);
+    jet_text(jet_font_16, b, 120, 136, C_TEXT2, a, 1, -1);
+    float hi = 20;
+    for (int i = 0; i < d.hist_n; i++) hi = fmaxf(hi, fmaxf(d.cpu0_hist[i], d.cpu1_hist[i]) * 1.2f);
+    about_chart(24, 156, 216, 210, d.cpu1_hist, d.hist_n, 0, hi, 0xFFD3A8, 0.65f * a);
+    about_chart(24, 156, 216, 210, d.cpu0_hist, d.hist_n, 0, hi, c, a);
+    jet_text(jet_font_12, "240 МГц · 2 ядра · FreeRTOS", 120, 224, C_TEXT3, a, 1, -1);
+  } else if (k == 1) {
+    const uint32_t used = d.heap_total - d.heap_free;
+    snprintf(b, sizeof(b), "%u КБ", (unsigned)(d.heap_free / 1024));
+    text_mid(jet_font_60, b, 120, 96, C_TEXT, a, -1);
+    jet_text(jet_font_12, "свободно во внутренней RAM", 120, 134, C_TEXT3, a, 1, -1);
+    const float ru = jet_clamp01(used / fmaxf(1, (float)d.heap_total));
+    const float pu = jet_clamp01((d.ps_total - d.ps_free) / fmaxf(1, (float)d.ps_total));
+    jet_text(jet_font_12, "RAM", 28, 160, C_TEXT2, a, 0, -1);
+    jet_rrect(72, 161, 216, 173, 6, 0x2B2B31, a);
+    jet_rrect(72, 161, 72 + 144 * ru, 173, 6, C_BLUE, a);
+    snprintf(b, sizeof(b), "%u%%", (unsigned)(ru * 100));
+    jet_text(jet_font_12, b, 216, 145, C_TEXT3, a, 2, -1);
+    jet_text(jet_font_12, "PSRAM", 28, 194, C_TEXT2, a, 0, -1);
+    jet_rrect(72, 195, 216, 207, 6, 0x2B2B31, a);
+    jet_rrect(72, 195, 72 + 144 * pu, 207, 6, 0xFFB3AB, a);
+    snprintf(b, sizeof(b), "%u%%", (unsigned)(pu * 100));
+    jet_text(jet_font_12, b, 216, 179, C_TEXT3, a, 2, -1);
+    jet_text(jet_font_12, "PSRAM 8 МБ · heap_caps", 120, 224, C_TEXT3, a, 1, -1);
+  } else if (k == 2) {
+    const int pct = d.batt_pct < 0 ? 0 : d.batt_pct;
+    jet_ring(120, 112, 58, 9, 0, 0, 0x2B2B31, a);
+    jet_ring(120, 112, 58, 9, pct / 100.0f, c, 0, a);
+    snprintf(b, sizeof(b), "%d%%", pct);
+    text_mid(jet_font_40, b, 120, 112, C_TEXT, a, -1);
+    snprintf(b, sizeof(b), "%.2f В · %s", d.batt_mv / 1000.0f, d.usb ? "USB" : (d.charging ? "заряд" : "батарея"));
+    jet_text(jet_font_16, b, 120, 186, C_TEXT2, a, 1, -1);
+    jet_text(jet_font_12, "AXP2101 · заряд и питание", 120, 224, C_TEXT3, a, 1, -1);
+  } else if (k == 3) {
+    snprintf(b, sizeof(b), "%.2f g", d.g);
+    text_mid(jet_font_40, b, 120, 74, C_TEXT, a, -1);
+    const float tilt = atan2f(sqrtf(d.ax * d.ax + d.ay * d.ay), fabsf(d.az)) * 57.2958f;
+    snprintf(b, sizeof(b), "наклон %d°", (int)(tilt + 0.5f));
+    jet_text(jet_font_12, b, 120, 102, C_TEXT3, a, 1, -1);
+    const float cx = 120, cy = 166, rr = 52;
+    jet_ring(cx, cy, rr, 2, 1, 0x3A3A42, 0, a);
+    jet_line(cx - rr, cy, cx + rr, cy, 1.2f, 0x303038, a);
+    jet_line(cx, cy - rr, cx, cy + rr, 1.2f, 0x303038, a);
+    float bx = fmaxf(-1.0f, fminf(1.0f, about_msx.x)) * 42;
+    float by = fmaxf(-1.0f, fminf(1.0f, about_msy.x)) * 42;
+    const float m = sqrtf(bx * bx + by * by);
+    if (m > 38) bx *= 38 / m, by *= 38 / m;
+    jet_circle(cx + bx, cy + by, 11, c, a);
+    jet_text(jet_font_12, "BMA423 · акселерометр", 120, 224, C_TEXT3, a, 1, -1);
+  } else {
+    snprintf(b, sizeof(b), "%.1f°", d.temp_c);
+    text_mid(jet_font_60, b, 120, 96, C_TEXT, a, -1);
+    jet_text(jet_font_12, "температура чипа BMA423", 120, 134, C_TEXT3, a, 1, -1);
+    about_chart(24, 156, 216, 210, d.temp_hist, d.hist_n, 20, 60, c, a);
+    jet_text(jet_font_12, "диапазон 20-60 °C", 120, 224, C_TEXT3, a, 1, -1);
+  }
 }
 
 static void draw_about(float a, float dy) {
@@ -1319,16 +1456,25 @@ static void draw_about(float a, float dy) {
   jet_circle(34, 30 + dy, 17, 0x1C1C1F, a);
   jet_line(38, 23 + dy, 30, 30 + dy, 2, C_TEXT, a);
   jet_line(30, 30 + dy, 38, 37 + dy, 2, C_TEXT, a);
-  const int tw = jet_text_width(jet_font_24, "Об устройстве");
+  const char *ttl = about_detail >= 0 ? ABOUT_NAMES[about_detail] : "Об устройстве";
+  const int tw = jet_text_width(jet_font_24, ttl);
   const float sc = tw > 158 ? 158.0f / tw : 1.0f;
-  jet_text(jet_font_24, "Об устройстве", 136, 18 + dy + (jet_font_24.line - jet_font_24.line * sc) * 0.5f,
+  jet_text(jet_font_24, ttl, 136, 18 + dy + (jet_font_24.line - jet_font_24.line * sc) * 0.5f,
            C_TEXT, a, 1, 0, sc);
+  if (about_detail >= 0) {
+    draw_about_detail(a);
+    return;
+  }
 
   jet_clip(0, (int)(AB_TOP + dy), 239, (int)(AB_BOTTOM + dy));
   for (int i = 0; i < about_n; i++) {
     const float y = AB_TOP + i * AB_STEP - about_scroll + dy;
     if (y + AB_CARD_H < AB_TOP - 4 || y > AB_BOTTOM + 4) continue;
-    about_card(i, y, a);
+    const float cy = y + AB_CARD_H * 0.5f;
+    const float mid = (AB_TOP + AB_BOTTOM) * 0.5f;
+    const float d = jet_clamp01(fabsf(cy - mid) / ((AB_BOTTOM - AB_TOP) * 0.5f));
+    const float sc = 0.84f + 0.16f * (1.0f - d);
+    about_card(i, y, a, sc);
   }
   jet_clip_clear();
 }
@@ -1403,6 +1549,12 @@ static void draw() {
     draw_banner();
     return;
   }
+  if (trans_horizontal && trans_snap) {
+    const float p = jet_ease_in_out(trans_t / TRANS_DUR);
+    draw_screen(trans_to, 1, 0);
+    jet_blit_display((int)(p * JET_W), 0, trans_snap, JET_W, JET_H);
+    return;
+  }
   // Новый экран едет поверх старого; старый не перерисовывается. На шину уходит
   // только та часть, которую новый экран уже закрыл, — переход дешевле полного кадра
   const float p = jet_ease_in_out(trans_t / TRANS_DUR);
@@ -1438,6 +1590,7 @@ static void open_app(int i) {
   }
   detail_app = i;
   if (i == 3) timer_run = false;
+  if (i == 1) steps_anim = 0;
   if (i == 4) {
     music_play = true;
     pl_marq_track = -1;
@@ -1543,7 +1696,7 @@ static void list_update(float dt) {
 static void detail_update(float dt) {
   if (detail_app == 2) {
     bright = jet_brightness_get();  // яркость могли поменять по BLE
-    if (jet_finger.down && (jet_finger.dragging || jet_finger.pressed)) {
+    if (jet_finger.down && (jet_finger.dragging || jet_finger.pressed) && jet_finger.y0 > 78 && jet_finger.y0 < 110) {
       if (jet_finger.y > 80 && jet_finger.y < 108 && jet_finger.x > 20 && jet_finger.x < 220) {
         float v = (jet_finger.x - 28) / 184.0f;
         v = jet_clamp01(v);
@@ -1590,6 +1743,10 @@ static void detail_update(float dt) {
     if (n != last_steps) {
       last_steps = n;
       jet_damage(10, 80, 230, 240);
+    }
+    if (steps_anim < 1.0f) {
+      steps_anim = fminf(1.0f, steps_anim + dt * 3.2f);
+      jet_damage(16, 120, 224, 236);
     }
   }
   if (detail_app == 3) {
@@ -1996,12 +2153,45 @@ static void detail_update(float dt) {
   }
   if (jet_finger.released && jet_finger.dragging && jet_finger.edge == JET_EDGE_LEFT &&
       jet_finger.x > jet_finger.x0 + 55) {
-    go(SC_LIST);
+    if (screen == SC_ABOUT) about_back();
+    else go(SC_LIST);
   }
 }
 
 static void about_update(float dt) {
   const AboutData &d = about_data();
+  const bool detail = about_detail >= 0;
+
+  // акселерометр — плавно пружиной
+  about_msx.target = d.ax;
+  about_msy.target = d.ay;
+  const float mbx = about_msx.x, mby = about_msy.x;
+  jet_spring_run(about_msx, jet_spring(0.42f, 0.86f), dt);
+  jet_spring_run(about_msy, jet_spring(0.42f, 0.86f), dt);
+  const bool motion_moved = fabsf(about_msx.x - mbx) > 0.001f || fabsf(about_msy.x - mby) > 0.001f;
+
+  bool back_tap = false;
+  if (jet_finger.tap) {
+    const float x = jet_finger.x, y = jet_finger.y;
+    if ((x - 34) * (x - 34) + (y - 30) * (y - 30) < 26 * 26) back_tap = true;
+  }
+  const bool back_edge = jet_finger.released && jet_finger.dragging && jet_finger.edge == JET_EDGE_LEFT &&
+                         jet_finger.x > jet_finger.x0 + 55;
+
+  if (detail) {
+    if (detail == 3 && motion_moved) jet_damage(44, 104, 200, 226);
+    if (about_version() != about_seen_ver) {
+      about_seen_ver = about_version();
+      jet_damage_all();
+    }
+    if (back_tap || back_edge) {
+      about_detail = -1;
+      haptics_bump();
+      jet_damage_all();
+    }
+    return;
+  }
+
   const float maxs = about_max_scroll();
   if (jet_finger.dragging && !jet_finger.horiz && jet_finger.down && jet_finger.y0 > AB_TOP - 6) {
     if (!about_drag) {
@@ -2039,34 +2229,32 @@ static void about_update(float dt) {
     about_last_scroll = about_scroll;
   }
 
-  // акселерометр — плавно пружиной, карточка движения обновляется каждый кадр
-  about_msx.target = d.ax;
-  about_msy.target = d.ay;
-  const float mbx = about_msx.x, mby = about_msy.x;
-  jet_spring_run(about_msx, jet_spring(0.42f, 0.86f), dt);
-  jet_spring_run(about_msy, jet_spring(0.42f, 0.86f), dt);
-  if (fabsf(about_msx.x - mbx) > 0.001f || fabsf(about_msy.x - mby) > 0.001f) {
+  if (motion_moved) {
     const float y = AB_TOP + 3 * AB_STEP - about_scroll;
     if (y + AB_CARD_H > AB_TOP && y < AB_BOTTOM) jet_damage(0, (int)y, JET_W - 1, (int)(y + AB_CARD_H));
   }
-
   if (about_version() != about_seen_ver) {
     about_seen_ver = about_version();
     jet_damage(0, (int)AB_TOP, JET_W - 1, (int)AB_BOTTOM);
   }
-  if (about_motion_version() != about_seen_mver) {
-    about_seen_mver = about_motion_version();
-    // сама карточка движения: её данные уже сглаживаются пружиной
-  }
+  if (about_motion_version() != about_seen_mver) about_seen_mver = about_motion_version();
 
+  if (back_tap || back_edge) {
+    about_back();
+    return;
+  }
   if (jet_finger.tap) {
-    const float x = jet_finger.x, y = jet_finger.y;
-    if ((x - 34) * (x - 34) + (y - 30) * (y - 30) < 26 * 26) {
-      go(SC_DETAIL);
+    const float y = jet_finger.y;
+    if (y > AB_TOP && y < AB_BOTTOM) {
+      const int k = (int)((y - AB_TOP + about_scroll) / AB_STEP);
+      if (k >= 0 && k < about_n) {
+        about_detail = k;
+        haptics_click();
+        jet_damage_all();
+      }
     }
   }
 }
-
 static void update(float dt) {
   // уведомления из BLE-задачи: очередь разбираем здесь, в задаче кадров
   bool notif_wake = false;
@@ -2238,6 +2426,9 @@ static void update(float dt) {
   if (trans_active) {
     trans_t += dt;
     const float p = jet_ease_in_out(trans_t >= TRANS_DUR ? 1.0f : trans_t / TRANS_DUR);
+    if (trans_horizontal) {
+      jet_damage_all();
+    } else {
     const float dy = trans_dy(trans_from, trans_to, p);
     if (slide_from_bottom(trans_from, trans_to)) {
       const int y0 = dy < 0 ? 0 : (int)dy;
@@ -2246,9 +2437,11 @@ static void update(float dt) {
       const int y1 = (int)(dy + JET_H);
       jet_damage(0, 0, JET_W - 1, y1 > JET_H - 1 ? JET_H - 1 : y1);
     }
+    }
     if (trans_t >= TRANS_DUR) {
       screen = trans_to;
       trans_active = false;
+      trans_horizontal = false;
       trans_t = TRANS_DUR;
       if (screen == SC_FACE) cap_ok = false;
       jet_damage_all();
@@ -2399,13 +2592,6 @@ static void serial_cmd() {
       case 'i':
         about_open();
         break;
-      case 'I': {
-        const AboutData &d = about_data();
-        JET_LOG("about: n=%d cpu=%.1f/%.1f temp=%.1f mem=%u/%u ps=%u/%u g=%.2f\n",
-                d.hist_n, d.load0, d.load1, d.temp_c, (unsigned)d.heap_free, (unsigned)d.heap_total,
-                (unsigned)d.ps_free, (unsigned)d.ps_total, d.g);
-        break;
-      }
       case 'T':
         tm_mode = tm_mode ? 0 : 1;
         tab_s.target = tm_mode;

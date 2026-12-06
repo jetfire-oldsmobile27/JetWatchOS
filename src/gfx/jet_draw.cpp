@@ -294,6 +294,33 @@ void jet_line(float x0, float y0, float x1, float y1, float w, uint32_t rgb, flo
   }
 }
 
+void jet_blit_display(int x, int y, const uint16_t *src, int w, int h, float alpha) {
+  if (!src) return;
+  const int A = alpha >= 1 ? 256 : (alpha <= 0 ? 0 : (int)(alpha * 256));
+  if (!A) return;
+  for (int j = 0; j < h; j++) {
+    const int yy = y + j;
+    if (yy < 0 || yy >= JET_H) continue;
+    int cx0, cx1;
+    if (!clip_row(yy, cx0, cx1)) continue;
+    const uint16_t *s = src + j * w;
+    uint16_t *row = jfb + yy * JET_W;
+    for (int i = 0; i < w; i++) {
+      const int xx = x + i;
+      if (xx < cx0 || xx > cx1) continue;
+      const uint16_t c = s[i];
+      if (A >= 256) row[xx] = c;
+      else {
+        const uint16_t d = row[xx];
+        const int r = (((c >> 11) & 31) * A + ((d >> 11) & 31) * (256 - A)) >> 8;
+        const int g = (((c >> 5) & 63) * A + ((d >> 5) & 63) * (256 - A)) >> 8;
+        const int b = ((c & 31) * A + (d & 31) * (256 - A)) >> 8;
+        row[xx] = (uint16_t)((r << 11) | (g << 5) | b);
+      }
+    }
+  }
+}
+
 void jet_image565(int x, int y, int w, int h, const uint16_t *src, int sw, int sh, float alpha) {
   if (!src || w <= 0 || h <= 0 || sw <= 0 || sh <= 0) return;
   const Paint P = paint(0xFFFFFF, alpha);
