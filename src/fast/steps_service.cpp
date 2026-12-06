@@ -116,7 +116,10 @@ static bool bma_feat_setup(uint8_t addr) {
   // watermark = 1 (младшие 10 бит), enable step counter (0x10) и
   // step detector (0x08) — старшие биты слова 0x36/0x37.
   fc[0x36] = 0x01;
-  fc[0x37] = (uint8_t)((fc[0x37] & 0xFC) | 0x18);
+  // Старая прошивка после холодного старта даёт ровно 0x38 (step detector
+  // 0x08 + step counter 0x10 + activity 0x20). Бит 0x80 из config-файла
+  // НЕ сохраняем: именно лишний 0x80 оставлял движок выключенным.
+  fc[0x37] = 0x18;
   if (!bma_io(addr, 0x5E, fc, sizeof(fc), true, true)) return false;
   if (!bma_feat_select0(addr)) return false;
   uint8_t chk[64] = {};
@@ -162,6 +165,9 @@ bool steps_begin() {
   // в другой участок и remap остаётся заводским (00/2E вместо 81/3C).
   bma_feat_select0(addr);
   s_bma.setRemapAxes(SensorBMA423::REMAP_BOTTOM_LAYER_TOP_RIGHT_CORNER);
+  // ВАЖНО: сначала убираем лишний 0x80 из fc[0x37] (как после холодного
+  // старта старой прошивки), иначе enableFeature оставляет 0xB8 и движок спит.
+  bma_feat_setup(addr);
   bma_feat_select0(addr);
   s_bma.setStepCounterWatermark(1);
   const bool cfg = s_bma.configAccelerometer();
@@ -198,8 +204,8 @@ bool steps_begin() {
   // poll can actually see a step-status bit.
   uint8_t latch = 1;
   bma_io(addr, 0x55, &latch, 1, true, true);
-  bma_aps(addr, true);
-  s_aps_on = true;
+  bma_aps(addr, false);
+  s_aps_on = false;
   uint8_t pconf2 = 0;
   bma_io(addr, 0x7C, &pconf2, 1, true, false);
   JET_LOG("steps: after APS latch=%u pconf=0x%02X\n", latch, pconf2);
