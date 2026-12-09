@@ -172,6 +172,7 @@ static char date_str[32];
 static char clock_str[8] = "00:00";
 static char clock_old[8] = "00:00";
 static bool clock_scramble;
+static bool scramble_on = true;
 static uint32_t scramble_at;
 static uint32_t last_scramble;
 static bool scramble_swallow_touch;
@@ -631,6 +632,7 @@ static void save_ui() {
   ui_prefs.putBool("vib", vibro_on);
   ui_prefs.putBool("swstep", sw_steps_on);
   ui_prefs.putBool("wave", wave_wake_on);
+  ui_prefs.putBool("scramble", scramble_on);
   ui_prefs.putUShort("chg", charge_ma);
 }
 
@@ -699,6 +701,8 @@ static int batt_hist_n;
 static uint32_t batt_hist_at;
 static time_t charge_end_at;
 static uint8_t batt_unplug_pct;
+static bool charge_anim_active;
+static float charge_anim_t;
 static float steps_anim;
 static char steps_txt[16], steps_old_txt[16];
 static float steps_roll_t = 1;
@@ -826,6 +830,64 @@ static void draw_flashlight(float dy) {
 static void draw_frame(float a, float dy);
 static void draw_seconds(float a, float dy);
 
+static void draw_charge_anim(float a, float dy) {
+  jet_clear(0, 0, JET_W - 1, JET_H - 1, 0x07100A);
+  const float t = charge_anim_t;
+  const uint32_t green = 0x34C759;
+
+  // мягкое зелёное свечение в центре
+  jet_circle(120, 112 + dy, 118, mix(0x07100A, green, 0.22f), 0.38f);
+  jet_circle(120, 112 + dy, 82, mix(0x07100A, green, 0.35f), 0.24f);
+
+  // ударная волна из точек
+  const float wave = jet_ease_out(jet_clamp01(t / 1.35f));
+  if (wave < 1.0f) {
+    for (int i = 0; i < 28; i++) {
+      const float an = i * 0.2243995f;
+      const float r = 8.0f + wave * 168.0f;
+      const float x = 120 + cosf(an) * r, y = 112 + sinf(an) * r + dy;
+      const float al = (1.0f - wave) * 0.75f;
+      jet_circle(x, y, 9.0f, green, al * 0.16f);
+      jet_circle(x, y, 3.2f, green, al);
+    }
+  }
+
+  // рамка: дорожка + зелёная заливка до текущего процента
+  const float fill = jet_ease_in_out(jet_clamp01((t - 0.75f) / 1.65f));
+  const float frac = jet_clamp01(battery_pct / 100.0f) * fill;
+  auto ring = [&](float t0, float t1, uint32_t col, float th, float al) {
+    if (t1 <= t0) return;
+    const int n = (int)((t1 - t0) * 180.0f) + 2;
+    float px, py;
+    frame_point(t0, px, py);
+    for (int i = 1; i <= n; i++) {
+      const float tt = t0 + (t1 - t0) * i / n;
+      float x, y;
+      frame_point(tt, x, y);
+      jet_line(px, py + dy, x, y + dy, th, col, al);
+      px = x, py = y;
+    }
+  };
+  ring(0, 1, 0x183322, 4.0f, a);
+  if (frac > 0.001f) ring(0, frac, green, 4.0f + 3.0f * fill, a);
+
+  // большая цифра, затем плавное уменьшение к верху циферблата
+  const float shrink = jet_ease_in_out(jet_clamp01((t - 3.8f) / 1.2f));
+  const float sc = 1.0f - 0.80f * shrink;
+  const float cy = 106 + dy - 58.0f * shrink;
+  char p[16];
+  snprintf(p, sizeof(p), "%d%%", battery_pct);
+  const float mw = jet_text_width(jet_font_60, p) * sc;
+  jet_text(jet_font_60, p, 120 - mw * 0.5f, cy - jet_text_mid(jet_font_60, p) * sc,
+           C_TEXT, a * (1.0f - shrink * 0.75f), 0, 0, sc);
+  if (shrink < 0.9f) {
+    char ma[24];
+    snprintf(ma, sizeof(ma), "%u мА · заряд", (unsigned)battery_ma);
+    jet_text(jet_font_16, ma, 120, cy + 46 * (1.0f - shrink),
+             green, a * (1.0f - shrink), 1, 0);
+  }
+}
+
 static void draw_face(float a, float dy) {
   if (a <= 0.002f) return;
   // После пробуждения/заставки в буфере остаются старые пиксели (хвост секундной
@@ -844,11 +906,10 @@ static void draw_face(float a, float dy) {
   // дата
   jet_text(jet_font_16, date_str, 120, 172 + dy, C_TEXT2, a, 1, 0);
 
-  // заряд
-  char b[32];
-  if (battery_charging) snprintf(b, sizeof(b), "заряд %d%% · %u мА", battery_pct, (unsigned)battery_ma);
-  else snprintf(b, sizeof(b), "заряд %d%%", battery_pct);
-  jet_text(jet_font_12, b, 120, 198 + dy, C_TEXT3, a, 1, 0);
+  // заряд — маленький процент в верхней части, ниже даты больше ничего нет
+  char b[8];
+  snprintf(b, sizeof(b), "%d%%", battery_pct);
+  jet_text(jet_font_12, b, 120, 36 + dy, battery_charging ? 0x6DD58C : C_TEXT3, a, 1, 0);
 
 }
 
@@ -926,11 +987,17 @@ static void draw_steps_number(float a, float dy) {
     for (size_t i = 0; i < strlen(steps_txt); i++) {
       const JetMask *g = jet_glyph(jet_font_40, (uint8_t)steps_txt[i]);
       const float w = g ? g->adv : 12;
-      jet_clip((int)x - 2, (int)(50 + dy), (int)(x + w) + 2, (int)(122 + dy));
-      one[0] = steps_old_txt[i];
-      jet_text(jet_font_40, one, x, top - e * 40, C_TEXT, a * (1 - e), 0);
-      one[0] = steps_txt[i];
-      jet_text(jet_font_40, one, x, top + (1 - e) * 40, C_TEXT, a * e, 0);
+      if (steps_old_txt[i] == steps_txt[i]) {
+        one[0] = steps_txt[i];
+        jet_text(jet_font_40, one, x, top, C_TEXT, a, 0);
+      } else {
+        jet_clip((int)x - 2, (int)(50 + dy), (int)(x + w) + 2, (int)(122 + dy));
+        one[0] = steps_old_txt[i];
+        jet_text(jet_font_40, one, x, top - e * 40, C_TEXT, a * (1 - e), 0);
+        one[0] = steps_txt[i];
+        jet_text(jet_font_40, one, x, top + (1 - e) * 40, C_TEXT, a * e, 0);
+        jet_clip_clear();
+      }
       x += w;
     }
     jet_clip_clear();
@@ -997,7 +1064,7 @@ static void draw_switch(float x, float y, bool on, float a) {
 }
 
 static float settings_max() {
-  const float content = 6 * 76.0f - 12.0f;
+  const float content = 7 * 76.0f - 12.0f;
   const float view = 186.0f;
   return content > view ? content - view : 0;
 }
@@ -1034,6 +1101,11 @@ static void draw_setting_icon(int i, float cx, float cy, float a) {
       jet_rrect(cx + 2, cy - 2, cx + 9, cy + 11, 3.5f, 0xFFB067, a);
       jet_circle(cx + 5.5f, cy + 1, 2.4f, 0xFFB067, a);
       break;
+    case 6:  // цифры часов
+      jet_ring(cx, cy, 9, 2, 1.0f, C_TEXT2, 0, a);
+      jet_line(cx, cy, cx, cy - 6, 1.6f, C_TEXT2, a);
+      jet_line(cx, cy, cx + 5, cy + 3, 1.6f, C_TEXT2, a);
+      break;
     default:  // пробуждение взмахом: ладонь + дуга движения
       jet_rrect(cx - 5, cy - 1, cx + 5, cy + 9, 3, 0x6DD58C, a);
       jet_line(cx - 4, cy - 1, cx - 4, cy - 8, 2, 0x6DD58C, a);
@@ -1053,7 +1125,7 @@ static void draw_setting_tile(int i, float y, float a, bool pressed, float sc) {
   jet_circle(X(-80), Y(0), 20 * sc, mix(bg, C_TEXT2, 0.16f), a);
   draw_setting_icon(i, X(-80), Y(0), a);
   char b[40];
-  static const char *const titles[6] = {"Яркость", "Экран", "Звук касаний", "Вибрация", "Шагомер", "Пробуждение"};
+  static const char *const titles[7] = {"Яркость", "Экран", "Звук касаний", "Вибрация", "Шагомер", "Пробуждение", "Цифры часов"};
   const float tw = jet_text_width(jet_font_16, titles[i]);
   const float tmax = (i <= 1) ? 100.0f : 92.0f;
   const float tsc = tw > tmax ? tmax / tw : 1.0f;
@@ -1111,7 +1183,7 @@ static void draw_detail_settings(float a, float dy) {
     set_s.x = set_s.target = 0;
   }
   jet_clip(0, 52, 239, 239);
-  for (int i = 0; i < 6; i++) {
+  for (int i = 0; i < 7; i++) {
     const float y = 52 + i * 76 - set_scroll + dy;
     if (y + 64 < 50 || y > 242) continue;
     const bool pressed = jet_finger.down && !set_drag && jet_finger.y > y && jet_finger.y < y + 64 &&
@@ -1974,6 +2046,7 @@ static void draw_detail(float a, float dy) {
 
 static void draw_screen(int sc, float a, float dy) {
   jet_clip_clear();
+  if (charge_anim_active) { draw_charge_anim(a, dy); return; }
   switch (sc) {
     case SC_FACE: draw_face(a, dy); break;
     case SC_LIST: draw_list(a, dy); break;
@@ -2126,7 +2199,7 @@ static void face_update() {
     clock_scramble = false;
     time_box_damage();   // вернуть реальное время, а не последний кадр перебора
   }
-  if (!clock_scramble && jet_ms() - last_scramble >= 30000) {
+  if (scramble_on && !clock_scramble && jet_ms() - last_scramble >= 60000) {
     clock_scramble = true;
     scramble_at = jet_ms();
     last_scramble = scramble_at;
@@ -2298,7 +2371,7 @@ static void detail_update(float dt) {
       else if (jet_finger.x > 8 && jet_finger.x < 232 && jet_finger.y > 52 && jet_finger.y < 239) {
         const float yy = jet_finger.y - 52 + set_scroll;
         const int i = (int)(yy / 76.0f);
-        if (i >= 0 && i < 6 && yy - i * 76.0f <= 64.0f) {
+        if (i >= 0 && i < 7 && yy - i * 76.0f <= 64.0f) {
           if (i == 0) {
             float v = (jet_finger.x - 68.0f) / 148.0f;
             v = jet_clamp01(v);
@@ -2338,6 +2411,12 @@ static void detail_update(float dt) {
           } else if (i == 5) {
             wave_wake_on = !wave_wake_on;
             wave_init = false;
+            if (vibro_on) haptics_click();
+            save_ui();
+            jet_damage(0, 52, 239, 239);
+          } else if (i == 6) {
+            scramble_on = !scramble_on;
+            if (scramble_on) last_scramble = jet_ms();
             if (vibro_on) haptics_click();
             save_ui();
             jet_damage(0, 52, 239, 239);
@@ -2932,6 +3011,34 @@ static void update(float dt) {
     }
     return;
   }
+  if (charge_anim_active) {
+    charge_anim_t += dt;
+    last_activity = jet_ms();
+    if (jet_ms() - battery_at > 1000) {
+      battery_at = jet_ms();
+      const JetBattery cb = jet_battery();
+      if (cb.ok) {
+        if (cb.percent >= 0) battery_pct = (uint8_t)cb.percent;
+        battery_charging = cb.charging;
+        battery_ma = jet_charge_current_ma();
+      }
+      if (!battery_charging) {
+        charge_anim_active = false;
+        face_clear_needed = true;
+        jet_damage_all();
+      }
+    }
+    if (charge_anim_active) {
+      if (charge_anim_t >= 5.0f) {
+        charge_anim_active = false;
+        face_clear_needed = true;
+        jet_damage_all();
+      } else {
+        jet_damage_all();
+        return;
+      }
+    }
+  }
   if (wave_wake_req) {
     wave_wake_req = false;
     if (!jet_display_is_on()) {
@@ -3168,7 +3275,27 @@ static void update(float dt) {
     battery_ma = jet_charge_current_ma();
     if (b.ok && b.percent >= 0 && (uint8_t)b.percent != battery_pct) {
       battery_pct = (uint8_t)b.percent;
-      if (screen == SC_FACE) jet_damage(40, 188, 200, 214);
+      if (screen == SC_FACE) jet_damage(40, 30, 200, 52);
+    }
+    if (!was_charging && battery_charging) {
+      charge_anim_active = true;
+      charge_anim_t = 0;
+      screen = SC_FACE;
+      detail_app = -1;
+      trans_active = false;
+      face_clear_needed = true;
+      last_activity = jet_ms();
+      if (!jet_display_is_on()) {
+        apply_deep_fallback();
+        jet_display_on(true);
+      }
+      jet_damage_all();
+      JET_LOG("battery: charging animation\n");
+    }
+    if (was_charging && !battery_charging) {
+      charge_anim_active = false;
+      face_clear_needed = true;
+      jet_damage_all();
     }
     // переход из зарядки в работу — фиксируем момент снятия с зарядки
     if (was_charging && !battery_charging) {
@@ -3347,6 +3474,7 @@ void setup() {
   vibro_on = ui_prefs.getBool("vib", true);
   sw_steps_on = ui_prefs.getBool("swstep", false);
   wave_wake_on = ui_prefs.getBool("wave", false);
+  scramble_on = ui_prefs.getBool("scramble", true);
   charge_ma = ui_prefs.getUShort("chg", 200);
   charge_end_at = (time_t)ui_prefs.getULong64("chgend", 0);
   batt_unplug_pct = ui_prefs.getUChar("chgp", 0);
