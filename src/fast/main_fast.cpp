@@ -698,6 +698,7 @@ static float batt_hist[BATT_HIST];
 static int batt_hist_n;
 static uint32_t batt_hist_at;
 static time_t charge_end_at;
+static uint8_t batt_unplug_pct;
 static float steps_anim;
 static char steps_txt[16], steps_old_txt[16];
 static float steps_roll_t = 1;
@@ -1765,6 +1766,26 @@ static void about_card(int k, float y, float a, float sc) {
   jet_text(jet_font_12, sub, X(-100), Y(23), C_TEXT3, a, 0, 0x17171A, sc);
 }
 
+// Оценка остатка по реальному расходу: от момента снятия с зарядки или по
+// истории заряда. Если данных ещё нет — номинал 7 часов на полном заряде.
+static int batt_remaining_min(uint8_t pct) {
+  if (pct == 0) return 0;
+  float rate = 0;  // %/час
+  const time_t now = time(nullptr);
+  if (charge_end_at > 0 && batt_unplug_pct > 0 && now > charge_end_at) {
+    const int drop = (int)batt_unplug_pct - (int)pct;
+    const float hours = (now - charge_end_at) / 3600.0f;
+    if (drop >= 2 && hours > 0.15f) rate = drop / hours;
+  }
+  if (rate <= 0 && batt_hist_n >= 8) {
+    const float drop = batt_hist[0] - batt_hist[batt_hist_n - 1];
+    const float hours = (batt_hist_n - 1) / 60.0f;
+    if (drop >= 2 && hours > 0.1f) rate = drop / hours;
+  }
+  if (rate < 0.3f || rate > 60.0f) rate = 100.0f / 7.0f;  // ~7 ч, не «30 ч»
+  return (int)(pct * 60.0f / rate + 0.5f);
+}
+
 static void draw_about_detail(float a) {
   const AboutData &d = about_data();
   const int k = about_detail;
@@ -1820,11 +1841,11 @@ static void draw_about_detail(float a) {
     jet_text(jet_font_12, b, 120, 92, C_TEXT3, a, 1, -1);
     // график заряда с glow-эффектом
     batt_glow_chart(22, 110, 218, 160, batt_hist, batt_hist_n, 0, 100, c, a);
-    // прогноз остатка (не более 30 часов)
+    // прогноз остатка по фактическому расходу (fallback 7 ч)
     if (d.charging) {
       snprintf(b, sizeof(b), "до 100%% · %s", d.usb ? "USB" : "зарядка");
     } else {
-      const int remain_min = pct * 30 * 60 / 100;
+      const int remain_min = batt_remaining_min((uint8_t)pct);
       snprintf(b, sizeof(b), "осталось ~%d ч %d мин", remain_min / 60, remain_min % 60);
     }
     jet_text(jet_font_12, b, 120, 176, C_TEXT2, a, 1, -1);
@@ -3152,8 +3173,10 @@ static void update(float dt) {
     // переход из зарядки в работу — фиксируем момент снятия с зарядки
     if (was_charging && !battery_charging) {
       charge_end_at = time(nullptr);
+      batt_unplug_pct = battery_pct;
       ui_prefs.putULong64("chgend", (uint64_t)charge_end_at);
-      JET_LOG("battery: unplugged at %lu\n", (unsigned long)charge_end_at);
+      ui_prefs.putUChar("chgp", batt_unplug_pct);
+      JET_LOG("battery: unplugged at %lu (%u%%),\n", (unsigned long)charge_end_at, batt_unplug_pct);
     }
     // история заряда раз в минуту
     if (jet_ms() - batt_hist_at > 60000) {
@@ -3326,6 +3349,7 @@ void setup() {
   wave_wake_on = ui_prefs.getBool("wave", false);
   charge_ma = ui_prefs.getUShort("chg", 200);
   charge_end_at = (time_t)ui_prefs.getULong64("chgend", 0);
+  batt_unplug_pct = ui_prefs.getUChar("chgp", 0);
   if (charge_ma != 100 && charge_ma != 200 && charge_ma != 300 && charge_ma != 400) charge_ma = 200;
   for (int i = 0; i < 4; i++) if (TIMEOUTS[i] == disp_timeout_s) timeout_idx = i;
   roll_init();

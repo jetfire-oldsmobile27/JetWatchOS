@@ -201,6 +201,7 @@ void steps_tick() {
   if (!s_ready) return;
   const uint32_t now = millis();
   if (now - s_last_poll < 500) return;
+  const uint32_t since_poll = now - s_last_poll;
   s_last_poll = now;
 
   // Шагомер отдаёт событие по достижении watermark; читаем IRQ-статус.
@@ -217,6 +218,14 @@ void steps_tick() {
   const uint32_t raw = s_bma.getPedometerCounter();
   uint32_t delta = raw - s_raw_last;
   if (delta > 5000) delta = 0;  // счётчик сбросился/перезапустился
+  // Аппаратный счётчик иногда отдаёт пачку «шагов» после гашения экрана.
+  // Человек не может пройти 100 шагов за один 500-мс опрос: ограничиваем
+  // физически возможный темп, чтобы не было скачков на ровном месте.
+  const uint32_t max_delta = since_poll / 140 + 4;  // ~7 шагов/с + запас
+  if (delta > max_delta) {
+    JET_LOG("steps: spike +%lu in %lu ms ignored\n", (unsigned long)delta, (unsigned long)since_poll);
+    delta = 0;
+  }
   s_raw_last = raw;
 
   const int32_t key = day_key_now();
@@ -225,6 +234,7 @@ void steps_tick() {
     s_day = key;
     s_today = 0;
     s_written = 0;
+    s_hw_seen = false;
     save_state();  // новый день сразу в NVS, даже если шагов ещё нет
   }
   if (delta) {
@@ -321,9 +331,19 @@ void steps_clear_all() {
 
 void steps_set_today(uint32_t n) {
   if (!s_ready) return;
+  static uint32_t last_log;
+  const uint32_t was = s_today;
   if (n > 500000) n = 500000;
-  // Телефон присылает абсолютное значение; не даём ему откатить шаги,
-  // которые уже добавил аппаратный счётчик часов.
+  // Телефон присылает абсолютное значение. После того как аппаратный BMA423
+  // уже дал шаги за сегодня, не даём телефону «догонять» счётчик: иначе при
+  // каждом sync на часах появляется скачок на десятки/сотни шагов.
+  if (s_hw_seen && n > s_today) {
+    if (millis() - last_log > 60000) {
+      last_log = millis();
+      JET_LOG("steps: phone set %lu ignored (hw %lu)\n", (unsigned long)n, (unsigned long)s_today);
+    }
+    return;
+  }
   if (n < s_today) n = s_today;
   const int32_t key = day_key_now();
   if (key >= 0 && key != s_day) {
@@ -332,7 +352,10 @@ void steps_set_today(uint32_t n) {
   }
   s_today = n;
   save_state();
-  // DEBUG: JET_LOG("steps: set today %lu by phone\n", (unsigned long)n);
+  if (millis() - last_log > 60000) {
+    last_log = millis();
+    JET_LOG("steps: set today %lu by phone (was %lu, hw=%d)\n", (unsigned long)n, (unsigned long)was, s_hw_seen ? 1 : 0);
+  }
 }
 
 int steps_history(int32_t *day_keys, uint32_t *counts, int max) {
