@@ -33,7 +33,7 @@ Tl timeline(int pct) {
   // 2x быстрее исходного таймлайна + отдельно вдвое быстрее заливка рамки.
   Tl s;
   s.wave0 = 0.05f;  s.waveT = 0.625f;                       // front: centre -> corners
-  s.fill0 = 0.65f;  s.fillT = (0.25f + 0.50f * pct / 100.f); // 4x быстрее исходной заливки
+  s.fill0 = 0.65f;  s.fillT = (0.25f + 0.50f * pct / 100.f) * 0.6667f; // ещё в 1.5 раза быстрее заливки
   s.shrink0 = s.fill0 + s.fillT + 0.175f; s.shrinkT = 0.40f;
   s.face0 = s.shrink0 + 0.175f; s.faceT = 0.30f;
   s.total = s.shrink0 + s.shrinkT > s.face0 + s.faceT ? s.shrink0 + s.shrinkT : s.face0 + s.faceT;

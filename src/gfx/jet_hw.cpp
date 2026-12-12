@@ -114,6 +114,22 @@ bool jpmu_rtc(int &year, int &mon, int &day, int &hour, int &min, int &sec) {
   return true;
 }
 
+void jet_gps_power(bool on) {
+  if (!pmu_dev) return;
+  uint8_t v = 0;
+  if (on) {
+    if (pmu_r(0x84, &v, 1)) pmu_w(0x84, (uint8_t)((v & 0x80) | 0x69));
+    if (pmu_r(0x85, &v, 1)) pmu_w(0x85, (uint8_t)((v & 0x80) | 0x23));
+    if (pmu_r(0x80, &v, 1)) pmu_w(0x80, (uint8_t)(v | 0x0C));  // DC3 + DC4
+    delay(30);
+    JET_LOG("gps: power on (DC3/DC4)\n");
+  } else {
+    if (pmu_r(0x80, &v, 1)) pmu_w(0x80, (uint8_t)(v & ~0x08));  // DC4 off
+    if (pmu_r(0x80, &v, 1)) pmu_w(0x80, (uint8_t)(v & ~0x04));  // DC3 off
+    JET_LOG("gps: power off\n");
+  }
+}
+
 JetBattery jpmu_battery() {
   JetBattery b = {};
   b.percent = -1;

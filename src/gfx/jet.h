@@ -145,6 +145,8 @@ JetBattery jet_battery_now();  // без 2-секундного кэша (для
 // Зарядный ток AXP2101: только 100/200/300/400 мА, выше 400 не выставляется.
 uint16_t jet_charge_current_ma();
 bool jet_set_charge_current_ma(uint16_t ma);
+// Питание GPS-рейки (DC3/DC4): включать только на время приложения «Скорость».
+void jet_gps_power(bool on);
 
 // ---------------- system ----------------
 void jet_set_cpu_mhz(uint32_t mhz);

@@ -20,6 +20,10 @@
 #include "ir_app.h"
 #include "ir_service.h"
 #include "wifi_service.h"
+#include "noise_service.h"
+#include "noise_fx.h"
+#include "speed_fx.h"
+#include "gps_service.h"
 #include "boot_image.h"
 #include <FFat.h>
 #include <Preferences.h>
@@ -72,6 +76,8 @@ enum AppId {
   APP_IR,
   APP_FLASHLIGHT,
   APP_PC,
+  APP_NOISE,
+  APP_GPS,
   APP_ABOUT,
   APP_N
 };
@@ -87,6 +93,8 @@ static const AppDef APPS[APP_N] = {
     {"Пульт", "Инфракрасный", 0xE0A030, 8},
     {"Фонарик", "Максимальная яркость", 0xFFE082, 9},
     {"ПК", "Wi-Fi пульт", 0x6DD58C, 11},
+    {"Шумомер", "Уровень звука", 0xFFD60A, 12},
+    {"Скорость", "GPS-спидометр", 0x32D2FF, 13},
     {"Об устройстве", "Процессор и память", C_TEXT2, 10},
 };
 
@@ -136,6 +144,7 @@ static void go(int to) {
 
 static int about_detail = -1;  // -1 — сетка About, иначе открытая карточка
 static int detail_back = SC_LIST;  // куда возвращается открытое приложение
+static void app_services_stop();
 
 // Единая карта возврата: куда уходит текущая карточка.
 static int back_screen_target() {
@@ -148,6 +157,7 @@ static int back_screen_target() {
 
 static void go_back_to(int to) {
   if (trans_active) return;
+  if (screen == SC_DETAIL) app_services_stop();
   if (!trans_snap) trans_snap = (uint16_t *)heap_caps_malloc((size_t)JET_W * JET_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (trans_snap) jet_snapshot(trans_snap);
   go(to);
@@ -155,6 +165,7 @@ static void go_back_to(int to) {
 }
 
 static void ui_back() {
+  if (screen == SC_DETAIL) app_services_stop();
   if (screen == SC_ABOUT && about_detail >= 0) {
     about_detail = -1;
     haptics_bump();
@@ -493,7 +504,7 @@ static void open_notifications() {
   banner_on = false;
   swallow_touch = false;
   notif_unread = 0;
-  detail_app = 6;
+  detail_app = APP_NOTIF;
   notif_scroll = 0;
   notif_s.x = notif_s.target = 0;
   if (screen == SC_DETAIL) {
@@ -722,6 +733,9 @@ static float charge_t;
 static float ma_disp;
 static bool usb_prev;
 static bool battery_usb;
+static NoiseUi noise_ui;
+static float noise_t;
+static float speed_t, speed_scale = 60.f;
 static float steps_anim;
 static char steps_txt[16], steps_old_txt[16];
 static float steps_roll_t = 1;
@@ -813,6 +827,17 @@ static void draw_icon(int id, float cx, float cy, uint32_t c, float a) {
       jet_rrect(cx - 9, cy - 7, cx + 9, cy + 3, 2, c, a);
       jet_line(cx - 5, cy + 8, cx + 5, cy + 8, 2, c, a);
       jet_line(cx, cy + 3, cx, cy + 8, 1.6f, c, a);
+      break;
+    case 12:  // шумомер
+      for (int k = 0; k < 4; k++) {
+        const float h = 4 + k * 3;
+        jet_rrect(cx - 11 + k * 6, cy + 8 - h, cx - 7 + k * 6, cy + 8, 1.2f, c, a);
+      }
+      break;
+    case 13:  // GPS
+      jet_ring(cx, cy, 9, 2, 1, c, 0, a);
+      jet_line(cx, cy + 2, cx, cy + 13, 2, c, a);
+      jet_circle(cx, cy + 15, 2, c, a);
       break;
     default:  // инфо
       jet_ring(cx, cy, 9, 1.8f, 1, c, 0, a);
@@ -2024,7 +2049,7 @@ static void draw_detail(float a, float dy) {
   jet_circle(34, 30 + dy, 17, 0x1C1C1F, a);
   jet_line(38, 23 + dy, 30, 30 + dy, 2, C_TEXT, a);
   jet_line(30, 30 + dy, 38, 37 + dy, 2, C_TEXT, a);
-  if (detail_app >= 0 && detail_app != APP_MUSIC && detail_app != APP_IR) {  // у плеера/пульта своя шапка
+  if (detail_app >= 0 && detail_app != APP_MUSIC && detail_app != APP_IR && detail_app != APP_NOISE && detail_app != APP_GPS) {  // у плеера/пульта своя шапка
     const char *name = APPS[detail_app].name;
     const int bw = jet_text_width(jet_font_24, name);
     const float maxw = detail_app == APP_NOTIF ? 132.0f : 155.0f;
@@ -2048,6 +2073,29 @@ static void draw_detail(float a, float dy) {
     case APP_ALARM: draw_detail_alarm(a, dy); break;
     case APP_IR: ir_app_draw(a, dy); break;
     case APP_PC: draw_detail_pc(a, dy); break;
+    case APP_NOISE: noise_fx_draw(noise_ui.view(noise_t), dy); break;
+    case APP_GPS: {
+      const gps::GpsSession &s = gps_session();
+      SpeedView v;
+      v.t = speed_t;
+      switch (s.state()) {
+        case gps::GpsSession::Tracking: v.mode = SpeedMode::Tracking; break;
+        case gps::GpsSession::Lost: v.mode = SpeedMode::Lost; break;
+        case gps::GpsSession::Error: v.mode = SpeedMode::Error; break;
+        default: v.mode = SpeedMode::Searching; break;
+      }
+      v.t_state = s.state_ms(millis()) / 1000.0f;
+      v.speed_kmh = s.speed().speed_kmh();
+      v.scale_kmh = speed_scale;
+      v.sats_used = s.sats_used();
+      v.sats_view = s.sats_used() ? s.sats_view() : 0;
+      v.hdop = s.hdop();
+      v.vmax_kmh = s.speed().vmax_kmh();
+      v.dist_km = s.speed().dist_km();
+      v.search_s = s.since_enter_ms(millis()) / 1000.0f;
+      speed_fx_draw(v, dy);
+      break;
+    }
     default: break;
   }
 }
@@ -2161,8 +2209,14 @@ static void pl_goto(int i) {
   pl_marq_track = -1;
 }
 
+static void app_services_stop() {
+  if (detail_app == APP_NOISE) noise_stop();
+  if (detail_app == APP_GPS) gps_app_stop();
+}
+
 static void open_app(int i, int origin = SC_LIST, int enter_dir = 0) {
   detail_back = origin;
+  if (screen == SC_DETAIL && i != detail_app) app_services_stop();
   trans_enter_dir = enter_dir;
   if (screen == SC_DETAIL && i != APP_PC && wifi_app_state() != WIFI_APP_OFF) wifi_app_leave();
   if (i == 0) {
@@ -2184,6 +2238,23 @@ static void open_app(int i, int origin = SC_LIST, int enter_dir = 0) {
     steps_roll_anim = false;
   }
   if (i == APP_IR) { ir_app_enter(); detail_app = APP_IR; go(SC_DETAIL); return; }
+  if (i == APP_NOISE) {
+    noise_reset();
+    noise_ui = NoiseUi();
+    noise_t = 0;
+    noise_start();
+    detail_app = APP_NOISE;
+    go(SC_DETAIL);
+    return;
+  }
+  if (i == APP_GPS) {
+    speed_t = 0;
+    speed_scale = 60.f;
+    gps_app_start();
+    detail_app = APP_GPS;
+    go(SC_DETAIL);
+    return;
+  }
   if (i == APP_MUSIC) {
     music_play = true;
     if (pl_len <= 0.1f) pl_len = PL_TRACKS[pl_track].len;
@@ -2334,6 +2405,25 @@ static void list_update(float dt) {
 }
 
 static void detail_update(float dt) {
+  if (detail_app == APP_NOISE) {
+    noise::Out o;
+    if (noise_read(o)) noise_ui.update(dt, o);
+    else noise_ui.update(dt, noise::Out());
+    noise_t += dt;
+    last_activity = jet_ms();
+    jet_damage_all();
+    return;
+  }
+  if (detail_app == APP_GPS) {
+    gps_app_tick();
+    const gps::GpsSession &gs = gps_session();
+    speed_t += dt;
+    const float target = gauge_scale_target(gs.speed().speed_kmh(), speed_scale);
+    speed_scale += (target - speed_scale) * fminf(1.0f, dt * 4.0f);
+    last_activity = jet_ms();
+    jet_damage_all();
+    return;
+  }
   if (detail_app == APP_SETTINGS) {
     bright = jet_brightness_get();  // яркость могли поменять по BLE
     if (!set_ready) {
@@ -3580,6 +3670,8 @@ void setup() {
   ble_set_notify_sink(ui_notify);
   ble_set_media_sink(ui_media_state);
   charge_fx_init();
+  noise_fx_init();
+  speed_fx_init();
   ble_set_timeout_sink(ui_set_timeout);
   ble_ui_autostart();  // часы видны телефону сразу после загрузки
   JET_LOG("ui: ready, free heap %u, psram %u\n", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
@@ -3677,6 +3769,8 @@ static void serial_cmd() {
         jet_damage_all();
         break;
       case 'm': open_app(APP_MUSIC); break;
+      case 'N': open_app(APP_NOISE); break;
+      case 'G': open_app(APP_GPS); break;
       case 'Q': {
         if (charge_dbg) {
           charge_dbg = false;
