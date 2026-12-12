@@ -214,6 +214,32 @@ void jet_circle(float cx, float cy, float r, uint32_t rgb, float alpha) {
   }
 }
 
+void jet_glow(float cx, float cy, float r, uint32_t rgb, float alpha) {
+  if (r <= 0.5f) return;
+  const Paint P = paint(rgb, alpha);
+  if (!P.A) return;
+  int y0 = (int)floorf(cy - r), y1 = (int)ceilf(cy + r);
+  if (y0 < gcy0) y0 = gcy0;
+  if (y1 > gcy1) y1 = gcy1;
+  const float rr = r * r;
+  for (int y = y0; y <= y1; y++) {
+    int cx0, cx1;
+    if (!clip_row(y, cx0, cx1)) continue;
+    int x0 = (int)floorf(cx - r), x1 = (int)ceilf(cx + r);
+    if (x0 < cx0) x0 = cx0;
+    if (x1 > cx1) x1 = cx1;
+    uint16_t *row = jfb + y * JET_W;
+    const float dy = y + 0.5f - cy;
+    for (int x = x0; x <= x1; x++) {
+      const float dx = x + 0.5f - cx;
+      const float q = (dx * dx + dy * dy) / rr;
+      if (q >= 1.0f) continue;
+      const float k = 1.0f - q;
+      blend_px(row + x, P, (int)(k * k * P.A));
+    }
+  }
+}
+
 void jet_rrect(float x0, float y0, float x1, float y1, float r, uint32_t rgb, float alpha) {
   if (x1 < x0) {
     const float t = x0;

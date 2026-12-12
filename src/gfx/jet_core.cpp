@@ -253,6 +253,12 @@ JetBattery jet_battery() {
   return batt_cache;
 }
 
+JetBattery jet_battery_now() {
+  batt_at = jet_ms();
+  batt_cache = jpmu_battery();
+  return batt_cache;
+}
+
 // ---------------- кадры ----------------
 static void frame_cb(void *) {
   BaseType_t woken = pdFALSE;

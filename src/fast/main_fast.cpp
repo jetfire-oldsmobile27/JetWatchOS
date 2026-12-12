@@ -15,6 +15,7 @@
 #include "haptics_service.h"
 #include "alarm_service.h"
 #include "album_art.h"
+#include "charge_fx.h"
 #include "about_service.h"
 #include "ir_app.h"
 #include "ir_service.h"
@@ -176,6 +177,8 @@ static bool scramble_on = true;
 static uint32_t scramble_at;
 static uint32_t last_scramble;
 static bool scramble_swallow_touch;
+static bool last_display_on;
+static int last_face_screen = -1;
 static char fresh_clock[8] = "00:00";
 static bool date_dirty;
 
@@ -409,10 +412,14 @@ struct NotifMsg {
   char title[64];
   char body[128];
   char icon[8];
+  bool fullscreen;
 };
 static QueueHandle_t notif_q;
 
+static bool swallow_touch;
 static bool banner_on;
+static bool notif_full_active;
+static uint32_t notif_full_at;
 static float banner_t;
 static float notif_scroll;
 static JetSpring notif_s;
@@ -455,6 +462,7 @@ static void ui_notify(const char *app, const char *title, const char *body, cons
   strlcpy(m.title, title ? title : "", sizeof(m.title));
   strlcpy(m.body, body ? body : "", sizeof(m.body));
   strlcpy(m.icon, icon ? icon : "app", sizeof(m.icon));
+  m.fullscreen = !jet_display_is_on();
   xQueueSend(notif_q, &m, 0);
   haptics_notify();
 }
@@ -469,13 +477,21 @@ static void notif_push(const NotifMsg &m) {
   strlcpy(n.icon, m.icon, sizeof(n.icon));
   n.at = jet_ms();
   notif_unread++;
-  banner_on = true;
-  banner_t = 0;
+  if (m.fullscreen) {
+    notif_full_active = true;
+    notif_full_at = jet_ms();
+    banner_on = false;
+  } else {
+    notif_full_active = false;
+    banner_on = true;
+    banner_t = 0;
+  }
 }
 
 static void open_notifications() {
   if (banner_on) jet_damage(0, 0, JET_W - 1, 92);
   banner_on = false;
+  swallow_touch = false;
   notif_unread = 0;
   detail_app = 6;
   notif_scroll = 0;
@@ -593,7 +609,6 @@ static bool face_clear_needed = true;
 static bool display_was_on = true;
 static char splash_flash_str[40] = "постоянная память: …";
 static uint32_t last_activity;
-static bool swallow_touch;
 static uint32_t off_at_ms;
 static int off_screen = SC_FACE;
 static bool boot_held, boot_woke, boot_long_done;
@@ -701,8 +716,12 @@ static int batt_hist_n;
 static uint32_t batt_hist_at;
 static time_t charge_end_at;
 static uint8_t batt_unplug_pct;
-static bool charge_anim_active;
-static float charge_anim_t;
+static bool charge_active;
+static bool charge_dbg;
+static float charge_t;
+static float ma_disp;
+static bool usb_prev;
+static bool battery_usb;
 static float steps_anim;
 static char steps_txt[16], steps_old_txt[16];
 static float steps_roll_t = 1;
@@ -830,65 +849,8 @@ static void draw_flashlight(float dy) {
 static void draw_frame(float a, float dy);
 static void draw_seconds(float a, float dy);
 
-static void draw_charge_anim(float a, float dy) {
-  jet_clear(0, 0, JET_W - 1, JET_H - 1, 0x07100A);
-  const float t = charge_anim_t;
-  const uint32_t green = 0x34C759;
 
-  // мягкое зелёное свечение в центре
-  jet_circle(120, 112 + dy, 118, mix(0x07100A, green, 0.22f), 0.38f);
-  jet_circle(120, 112 + dy, 82, mix(0x07100A, green, 0.35f), 0.24f);
-
-  // ударная волна из точек
-  const float wave = jet_ease_out(jet_clamp01(t / 1.35f));
-  if (wave < 1.0f) {
-    for (int i = 0; i < 28; i++) {
-      const float an = i * 0.2243995f;
-      const float r = 8.0f + wave * 168.0f;
-      const float x = 120 + cosf(an) * r, y = 112 + sinf(an) * r + dy;
-      const float al = (1.0f - wave) * 0.75f;
-      jet_circle(x, y, 9.0f, green, al * 0.16f);
-      jet_circle(x, y, 3.2f, green, al);
-    }
-  }
-
-  // рамка: дорожка + зелёная заливка до текущего процента
-  const float fill = jet_ease_in_out(jet_clamp01((t - 0.75f) / 1.65f));
-  const float frac = jet_clamp01(battery_pct / 100.0f) * fill;
-  auto ring = [&](float t0, float t1, uint32_t col, float th, float al) {
-    if (t1 <= t0) return;
-    const int n = (int)((t1 - t0) * 180.0f) + 2;
-    float px, py;
-    frame_point(t0, px, py);
-    for (int i = 1; i <= n; i++) {
-      const float tt = t0 + (t1 - t0) * i / n;
-      float x, y;
-      frame_point(tt, x, y);
-      jet_line(px, py + dy, x, y + dy, th, col, al);
-      px = x, py = y;
-    }
-  };
-  ring(0, 1, 0x183322, 4.0f, a);
-  if (frac > 0.001f) ring(0, frac, green, 4.0f + 3.0f * fill, a);
-
-  // большая цифра, затем плавное уменьшение к верху циферблата
-  const float shrink = jet_ease_in_out(jet_clamp01((t - 3.8f) / 1.2f));
-  const float sc = 1.0f - 0.80f * shrink;
-  const float cy = 106 + dy - 58.0f * shrink;
-  char p[16];
-  snprintf(p, sizeof(p), "%d%%", battery_pct);
-  const float mw = jet_text_width(jet_font_60, p) * sc;
-  jet_text(jet_font_60, p, 120 - mw * 0.5f, cy - jet_text_mid(jet_font_60, p) * sc,
-           C_TEXT, a * (1.0f - shrink * 0.75f), 0, 0, sc);
-  if (shrink < 0.9f) {
-    char ma[24];
-    snprintf(ma, sizeof(ma), "%u мА · заряд", (unsigned)battery_ma);
-    jet_text(jet_font_16, ma, 120, cy + 46 * (1.0f - shrink),
-             green, a * (1.0f - shrink), 1, 0);
-  }
-}
-
-static void draw_face(float a, float dy) {
+static void draw_face(float a, float dy, bool draw_frame_ = true, bool draw_pct_ = true) {
   if (a <= 0.002f) return;
   // После пробуждения/заставки в буфере остаются старые пиксели (хвост секундной
   // дуги, логотип). Полный clear убирает «задвоение» индикатора.
@@ -897,8 +859,7 @@ static void draw_face(float a, float dy) {
     face_clear_needed = false;
   }
   // квадратное обрамление по краю экрана
-  draw_frame(a, dy);
-  draw_seconds(a, dy);
+  if (draw_frame_) { draw_frame(a, dy); draw_seconds(a, dy); }
 
   // часы
   draw_clock(a, dy);
@@ -906,10 +867,10 @@ static void draw_face(float a, float dy) {
   // дата
   jet_text(jet_font_16, date_str, 120, 172 + dy, C_TEXT2, a, 1, 0);
 
-  // заряд — маленький процент в верхней части, ниже даты больше ничего нет
-  char b[8];
-  snprintf(b, sizeof(b), "%d%%", battery_pct);
-  jet_text(jet_font_12, b, 120, 36 + dy, battery_charging ? 0x6DD58C : C_TEXT3, a, 1, 0);
+  // процент в верхней части; во время зарядки — тот же cfx_draw_pct, что и в анимации
+  if (draw_pct_ && battery_usb) {
+    cfx_draw_pct(120, 54 + dy, 0.72f, 0x6DD58C, a, battery_pct);
+  }
 
 }
 
@@ -1496,10 +1457,57 @@ static void draw_detail_phone(float a, float dy) {
   }
 }
 
+static void notif_wrap(const JetFont &f, const char *text, float cx, float y, float maxw,
+                       uint32_t c, float a, int max_lines, int align = 1) {
+  char line[128] = {0};
+  int lines = 0;
+  const char *p = text;
+  while (*p && lines < max_lines) {
+    while (*p == ' ') p++;
+    char word[64];
+    int wn = 0;
+    while (*p && *p != ' ' && wn < (int)sizeof(word) - 1) word[wn++] = *p++;
+    word[wn] = 0;
+    if (!wn) break;
+    char trial[160];
+    if (line[0]) snprintf(trial, sizeof(trial), "%s %s", line, word);
+    else snprintf(trial, sizeof(trial), "%s", word);
+    if (line[0] && jet_text_width(f, trial) > maxw) {
+      jet_text(f, line, cx, y + lines * (f.line + 2), c, a, align, 0);
+      lines++;
+      strlcpy(line, word, sizeof(line));
+    } else {
+      strlcpy(line, trial, sizeof(line));
+    }
+  }
+  if (line[0] && lines < max_lines)
+    jet_text(f, line, cx, y + lines * (f.line + 2), c, a, align, 0);
+}
+
+static void draw_notif_full(float a, float dy) {
+  if (notif_n == 0) return;
+  const Notif &n = notifs[0];
+  jet_clear(0, 0, JET_W - 1, JET_H - 1, 0x0B0B0D);
+  jet_rrect(10, 14 + dy, 230, 226 + dy, 22, 0x17171A, a);
+  const uint32_t col = notif_color(n.icon, n.app);
+  jet_circle(120, 54 + dy, 29, col, a);
+  char l[2] = {notif_letter(n), 0};
+  text_mid(jet_font_40, l, 120, 54 + dy, 0xFFFFFF, a, 0x17171A);
+  const int aw = jet_text_width(jet_font_16, n.app);
+  const float asc = aw > 166 ? 166.0f / aw : 1.0f;
+  jet_text(jet_font_16, n.app, 120, 88 + dy, C_TEXT2, a, 1, 0x17171A, asc);
+  const int tw = jet_text_width(jet_font_24, n.title);
+  const float tsc = tw > 196 ? 196.0f / tw : 1.0f;
+  jet_text(jet_font_24, n.title, 120, 108 + dy, C_TEXT, a, 1, 0x17171A, tsc);
+  if (n.body[0]) notif_wrap(jet_font_16, n.body, 120, 142 + dy, 196, C_TEXT2, a, 4);
+  jet_line(28, 205 + dy, 212, 205 + dy, 1.0f, 0x34343A, a);
+  jet_text(jet_font_12, "Коснитесь, чтобы открыть", 120, 212 + dy, C_TEXT3, a, 1, 0x17171A);
+}
+
+static const float NOTIF_H = 104.0f, NOTIF_STRIDE = 112.0f, NOTIF_VIEW = 172.0f;
 static float notif_max_scroll() {
-  const float content = notif_n * 82.0f - 8.0f;
-  const float view = 164.0f;
-  return content > view ? content - view : 0;
+  const float content = notif_n * NOTIF_STRIDE - 8.0f;
+  return content > NOTIF_VIEW ? content - NOTIF_VIEW : 0;
 }
 
 static void draw_detail_notifications(float a, float dy) {
@@ -1508,26 +1516,26 @@ static void draw_detail_notifications(float a, float dy) {
     jet_text(jet_font_12, "Приходят с телефона по Bluetooth", 120, 140 + dy, C_TEXT3, a, 1, 0);
     return;
   }
-  const float top = 64 + dy;
+  const float top = 60 + dy;
   jet_clip(0, (int)top, 239, 236);
   for (int i = 0; i < notif_n; i++) {
-    const float y = 64 + i * 82 - notif_scroll + dy;
-    if (y + 74 < top || y > 236) continue;
+    const float y = 60 + i * NOTIF_STRIDE - notif_scroll + dy;
+    if (y + NOTIF_H < top || y > 236) continue;
     const Notif &n = notifs[i];
-    jet_rrect(8, y, 232, y + 74, 16, 0x17171A, a);
-    jet_circle(34, y + 37, 18, notif_color(n.icon, n.app), a);
+    jet_rrect(8, y, 232, y + NOTIF_H, 18, 0x17171A, a);
+    jet_circle(36, y + 52, 21, notif_color(n.icon, n.app), a);
     char l[2] = {notif_letter(n), 0};
-    text_mid(jet_font_16, l, 34, y + 37, 0xFFFFFF, a);
-    fit_text(jet_font_12, n.app, 60, y + 7, 164, C_TEXT2, a, 0x17171A);
-    fit_text(jet_font_16, n.title, 60, y + 23, 164, C_TEXT, a, 0x17171A);
-    fit_text(jet_font_12, n.body, 60, y + 46, 164, C_TEXT2, a, 0x17171A);
+    text_mid(jet_font_24, l, 36, y + 52, 0xFFFFFF, a);
+    fit_text(jet_font_12, n.app, 66, y + 8, 154, C_TEXT2, a, 0x17171A);
+    fit_text(jet_font_24, n.title, 66, y + 23, 154, C_TEXT, a, 0x17171A);
+    notif_wrap(jet_font_16, n.body, 66, y + 58, 154, C_TEXT2, a, 2, 0);
   }
   jet_clip_clear();
   const float maxs = notif_max_scroll();
   if (maxs > 0) {
     const float k = notif_scroll / maxs;
-    const float h = 164.0f * 164.0f / (notif_n * 82.0f - 8.0f);
-    jet_rrect(234, 64 + dy + k * (164 - h), 236, 64 + dy + k * (164 - h) + h, 1, 0x3A3A40, a);
+    const float h = NOTIF_VIEW * NOTIF_VIEW / (notif_n * NOTIF_STRIDE - 8.0f);
+    jet_rrect(234, 60 + dy + k * (NOTIF_VIEW - h), 236, 60 + dy + k * (NOTIF_VIEW - h) + h, 1, 0x3A3A40, a);
   }
 }
 
@@ -2046,9 +2054,20 @@ static void draw_detail(float a, float dy) {
 
 static void draw_screen(int sc, float a, float dy) {
   jet_clip_clear();
-  if (charge_anim_active) { draw_charge_anim(a, dy); return; }
+  if (charge_active) {
+    const CfxLayout L = charge_fx_layout(charge_t, battery_pct);
+    if (L.done) {
+      charge_active = false;
+      draw_face(a, dy, true, true);
+      return;
+    }
+    draw_face(a * L.face_a, dy, false, false);
+    charge_fx_draw(charge_t, battery_pct, ma_disp, dy);
+    return;
+  }
+  if (notif_full_active) { draw_notif_full(a, dy); return; }
   switch (sc) {
-    case SC_FACE: draw_face(a, dy); break;
+    case SC_FACE: draw_face(a, dy, true, true); break;
     case SC_LIST: draw_list(a, dy); break;
     case SC_DETAIL: draw_detail(a, dy); break;
     case SC_ABOUT: draw_about(a, dy); break;
@@ -2182,6 +2201,7 @@ static void open_app(int i, int origin = SC_LIST, int enter_dir = 0) {
 }
 
 static void face_update() {
+  if (charge_active) return;
   seconds_damage();
   if (roll_anim) time_box_damage();
   if (date_dirty) {
@@ -2998,6 +3018,59 @@ static void wave_wake_tick() {
   if (wave_motion_at && now - wave_motion_at > 1500) wave_motion_at = 0;
 }
 
+static void battery_poll() {
+// батарея
+const uint32_t batt_period = 250;
+if (jet_ms() - battery_at > batt_period) {
+  battery_at = jet_ms();
+  const JetBattery b = jet_battery_now();
+  const bool was_charging = battery_charging;
+  battery_charging = b.ok && b.charging;
+  battery_usb = b.ok && b.usb;
+  battery_ma = jet_charge_current_ma();
+  if (b.ok && b.percent >= 0 && (uint8_t)b.percent != battery_pct) {
+    battery_pct = (uint8_t)b.percent;
+    if (screen == SC_FACE && !charge_active) jet_damage(40, 30, 200, 82);
+  }
+  // старт по VBUS, а не по charging: при 100% charging==false, но анимация нужна
+  if (!charge_dbg && battery_usb && !usb_prev) {
+    charge_active = true;
+    charge_t = 0;
+    ma_disp = 0;
+    screen = SC_FACE;
+    detail_app = -1;
+    trans_active = false;
+    face_clear_needed = true;
+    last_activity = jet_ms();
+    if (!jet_display_is_on()) {
+      apply_deep_fallback();
+      jet_display_on(true);
+    }
+    jet_damage_all();
+    JET_LOG("battery: charge fx start\n");
+  }
+  // выдернули кабель — не обрывать, а быстро доиграть хвост
+  if (!charge_dbg && !battery_usb && usb_prev && charge_active) {
+    charge_t = fmaxf(charge_t, charge_fx_shrink_start(battery_pct));
+  }
+  usb_prev = battery_usb;
+  // переход из зарядки в работу — фиксируем момент снятия с зарядки
+  if (was_charging && !battery_charging) {
+    charge_end_at = time(nullptr);
+    batt_unplug_pct = battery_pct;
+    ui_prefs.putULong64("chgend", (uint64_t)charge_end_at);
+    ui_prefs.putUChar("chgp", batt_unplug_pct);
+    JET_LOG("battery: unplugged at %lu (%u%%),\n", (unsigned long)charge_end_at, batt_unplug_pct);
+  }
+  // история заряда раз в минуту
+  if (jet_ms() - batt_hist_at > 60000) {
+    batt_hist_at = jet_ms();
+    if (batt_hist_n < BATT_HIST) batt_hist[batt_hist_n++] = battery_pct;
+    else { memmove(batt_hist, batt_hist + 1, (BATT_HIST - 1) * sizeof(float)); batt_hist[BATT_HIST - 1] = battery_pct; }
+  }
+}
+}
+
 static void update(float dt) {
   if (splash_active) {
     if (jet_ms() >= splash_until) {
@@ -3011,33 +3084,37 @@ static void update(float dt) {
     }
     return;
   }
-  if (charge_anim_active) {
-    charge_anim_t += dt;
+  // Сброс таймера «сотрясения» на пробуждении и при возврате на циферблат:
+  // иначе после выключенного экрана >60 с анимация выскакивает сразу.
+  {
+    const bool don = jet_display_is_on();
+    if (don && !last_display_on) {
+      last_scramble = jet_ms();
+      clock_scramble = false;
+      scramble_swallow_touch = false;
+    }
+    last_display_on = don;
+    if (screen == SC_FACE && last_face_screen != SC_FACE) {
+      last_scramble = jet_ms();
+      clock_scramble = false;
+      scramble_swallow_touch = false;
+    }
+    last_face_screen = screen;
+  }
+  if (charge_active) {
+    if (!charge_dbg) charge_t += dt;
     last_activity = jet_ms();
-    if (jet_ms() - battery_at > 1000) {
-      battery_at = jet_ms();
-      const JetBattery cb = jet_battery();
-      if (cb.ok) {
-        if (cb.percent >= 0) battery_pct = (uint8_t)cb.percent;
-        battery_charging = cb.charging;
-        battery_ma = jet_charge_current_ma();
-      }
-      if (!battery_charging) {
-        charge_anim_active = false;
-        face_clear_needed = true;
-        jet_damage_all();
-      }
+    const float total = charge_fx_layout(0, battery_pct).total;
+    if (jet_finger.tap) charge_t = fmaxf(charge_t, charge_fx_shrink_start(battery_pct));
+    if (charge_t >= total) {
+      charge_active = false;
+      face_clear_needed = true;
+      jet_damage_all();
+    } else {
+      jet_damage_all();
     }
-    if (charge_anim_active) {
-      if (charge_anim_t >= 5.0f) {
-        charge_anim_active = false;
-        face_clear_needed = true;
-        jet_damage_all();
-      } else {
-        jet_damage_all();
-        return;
-      }
-    }
+    // анимация не блокирует update: шаги/BLE/жесты продолжают жить
+    ma_disp += (battery_ma - ma_disp) * fminf(1.0f, dt * 8.0f);
   }
   if (wave_wake_req) {
     wave_wake_req = false;
@@ -3072,6 +3149,23 @@ static void update(float dt) {
     }
     last_activity = jet_ms();
     jet_damage_all();
+  }
+  if (notif_full_active) {
+    last_activity = jet_ms();
+    if (jet_finger.tap) {
+      notif_full_active = false;
+      swallow_touch = false;
+      open_notifications();
+      return;
+    }
+    if (jet_ms() - notif_full_at > 9000) {
+      notif_full_active = false;
+      swallow_touch = false;
+      jet_damage_all();
+    } else {
+      jet_damage_all();
+      return;
+    }
   }
   if (alarm_ringing()) {
     if (!jet_display_is_on()) {
@@ -3162,6 +3256,7 @@ static void update(float dt) {
     }
     return;
   }
+  battery_poll();
   const bool disp_on = jet_display_is_on();
   if (disp_on && !display_was_on) face_clear_needed = true;
   display_was_on = disp_on;
@@ -3264,53 +3359,6 @@ static void update(float dt) {
   if (roll_anim) {
     roll_t += dt / 0.26f;
     if (roll_t >= 1) roll_t = 1, roll_anim = false;
-  }
-
-  // батарея
-  if (jet_ms() - battery_at > 5000) {
-    battery_at = jet_ms();
-    const JetBattery b = jet_battery();
-    const bool was_charging = battery_charging;
-    battery_charging = b.ok && b.charging;
-    battery_ma = jet_charge_current_ma();
-    if (b.ok && b.percent >= 0 && (uint8_t)b.percent != battery_pct) {
-      battery_pct = (uint8_t)b.percent;
-      if (screen == SC_FACE) jet_damage(40, 30, 200, 52);
-    }
-    if (!was_charging && battery_charging) {
-      charge_anim_active = true;
-      charge_anim_t = 0;
-      screen = SC_FACE;
-      detail_app = -1;
-      trans_active = false;
-      face_clear_needed = true;
-      last_activity = jet_ms();
-      if (!jet_display_is_on()) {
-        apply_deep_fallback();
-        jet_display_on(true);
-      }
-      jet_damage_all();
-      JET_LOG("battery: charging animation\n");
-    }
-    if (was_charging && !battery_charging) {
-      charge_anim_active = false;
-      face_clear_needed = true;
-      jet_damage_all();
-    }
-    // переход из зарядки в работу — фиксируем момент снятия с зарядки
-    if (was_charging && !battery_charging) {
-      charge_end_at = time(nullptr);
-      batt_unplug_pct = battery_pct;
-      ui_prefs.putULong64("chgend", (uint64_t)charge_end_at);
-      ui_prefs.putUChar("chgp", batt_unplug_pct);
-      JET_LOG("battery: unplugged at %lu (%u%%),\n", (unsigned long)charge_end_at, batt_unplug_pct);
-    }
-    // история заряда раз в минуту
-    if (jet_ms() - batt_hist_at > 60000) {
-      batt_hist_at = jet_ms();
-      if (batt_hist_n < BATT_HIST) batt_hist[batt_hist_n++] = battery_pct;
-      else { memmove(batt_hist, batt_hist + 1, (BATT_HIST - 1) * sizeof(float)); batt_hist[BATT_HIST - 1] = battery_pct; }
-    }
   }
 
 
@@ -3531,6 +3579,7 @@ void setup() {
   if (!notif_q) notif_q = xQueueCreate(8, sizeof(NotifMsg));
   ble_set_notify_sink(ui_notify);
   ble_set_media_sink(ui_media_state);
+  charge_fx_init();
   ble_set_timeout_sink(ui_set_timeout);
   ble_ui_autostart();  // часы видны телефону сразу после загрузки
   JET_LOG("ui: ready, free heap %u, psram %u\n", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
@@ -3628,6 +3677,42 @@ static void serial_cmd() {
         jet_damage_all();
         break;
       case 'm': open_app(APP_MUSIC); break;
+      case 'Q': {
+        if (charge_dbg) {
+          charge_dbg = false;
+          charge_active = false;
+          battery_usb = false;
+          usb_prev = true;
+          face_clear_needed = true;
+          jet_damage_all();
+          break;
+        }
+        charge_dbg = true;
+        charge_active = true;
+        charge_t = 0;
+        battery_pct = 80;
+        battery_ma = 300;
+        ma_disp = 300;
+        battery_usb = true;
+        battery_charging = true;
+        usb_prev = true;
+        screen = SC_FACE;
+        detail_app = -1;
+        trans_active = false;
+        if (!jet_display_is_on()) jet_display_on(true);
+        last_activity = jet_ms();
+        face_clear_needed = true;
+        char qbuf[12]; int qn = 0;
+        while (Serial.available() && qn < (int)sizeof(qbuf) - 1) {
+          const int c2 = Serial.peek();
+          if (!((c2 >= '0' && c2 <= '9') || c2 == '.')) break;
+          qbuf[qn++] = (char)Serial.read();
+        }
+        qbuf[qn] = 0;
+        if (qn) charge_t = atof(qbuf);
+        jet_damage_all();
+        break;
+      }
       case 'd': open_app(APP_SETTINGS); break;
       case '+':
         bright = bright > 230 ? 255 : bright + 25;

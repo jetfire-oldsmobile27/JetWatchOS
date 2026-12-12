@@ -47,6 +47,8 @@ void jet_clear(int x0, int y0, int x1, int y1, uint32_t rgb = 0);
 void jet_rect(int x0, int y0, int x1, int y1, uint32_t rgb);
 void jet_rrect(float x0, float y0, float x1, float y1, float r, uint32_t rgb, float alpha = 1);
 void jet_circle(float cx, float cy, float r, uint32_t rgb, float alpha = 1);
+// Мягкое радиальное свечение: ядро (1 - d²/r²)².
+void jet_glow(float cx, float cy, float r, uint32_t rgb, float alpha = 1);
 void jet_line(float x0, float y0, float x1, float y1, float w, uint32_t rgb, float alpha = 1);
 void jet_triangle(float x0, float y0, float x1, float y1, float x2, float y2, uint32_t rgb, float alpha = 1);
 // Ring: radius r (middle of the stroke), width w; frac 0..1 from 12 o'clock clockwise.
@@ -139,6 +141,7 @@ struct JetBattery {
   uint16_t mv;
 };
 JetBattery jet_battery();
+JetBattery jet_battery_now();  // без 2-секундного кэша (для быстрого VBUS-триггера)
 // Зарядный ток AXP2101: только 100/200/300/400 мА, выше 400 не выставляется.
 uint16_t jet_charge_current_ma();
 bool jet_set_charge_current_ma(uint16_t ma);
