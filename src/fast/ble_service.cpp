@@ -36,8 +36,10 @@ static QueueHandle_t s_q;
 static bool s_dbg_serial;
 static BleMediaState s_media_sink;
 static BleTimeoutSink s_timeout_sink;
+static BlePowerSink s_power_sink;
 static BleNotifySink s_notify_sink;
 extern bool ui_brightness_locked();
+extern bool ui_power_save_state();
 
 static void handle_line(const char *s);
 
@@ -192,6 +194,10 @@ void ble_set_timeout_sink(BleTimeoutSink sink) {
   s_timeout_sink = sink;
 }
 
+void ble_set_power_save_sink(BlePowerSink sink) {
+  s_power_sink = sink;
+}
+
 static void ble_send_raw(const char *json) {
   if (!s_tx || s_state != BLE_UI_CONNECTED || !json) return;
   JET_LOG("ble tx: %s\n", json);
@@ -281,7 +287,7 @@ static void handle_line(const char *s) {
     r["fw"] = "1.0.0-fast";
     const JetBattery b = jet_battery();
     if (b.ok) r["batt"] = b.percent;
-    r["ps"] = false;
+    r["ps"] = ui_power_save_state();
     reply(r, id, true);
   } else if (!strcmp(cmd, "brightness")) {
     if (ui_brightness_locked()) {
@@ -327,6 +333,12 @@ static void handle_line(const char *s) {
     const int sec = d["s"] | 0;
     if (s_timeout_sink) s_timeout_sink(sec);
     JsonDocument r;
+    reply(r, id, true);
+  } else if (!strcmp(cmd, "power_save")) {
+    const bool on = d["on"] | false;
+    if (s_power_sink) s_power_sink(on);
+    JsonDocument r;
+    r["ps"] = on;
     reply(r, id, true);
   } else if (!strcmp(cmd, "notify")) {
     if (s_notify_sink)

@@ -20,12 +20,6 @@ data class Settings(
     val allowedPkgs: Set<String> = DEFAULT_PKGS,
     val brightness: Int = 128,
     val timeoutS: Int = 15,
-    val cityName: String = "Moscow",
-    val lat: Double = 55.75,
-    val lon: Double = 37.62,
-    val wifiSsid: String = "",
-    val clearAfterImport: Boolean = false,
-    val lastTrainingStart: Long = 0,
     val lastWatchSteps: Int = 0,
     val lastHcSteps: Long = 0L,
     val lastStepsDate: String = "",
@@ -44,12 +38,6 @@ class SettingsStore(ctx: Context) {
         allowedPkgs = sp.getStringSet("pkgs", null) ?: DEFAULT_PKGS,
         brightness = sp.getInt("brightness", 128),
         timeoutS = sp.getInt("timeout", 15),
-        cityName = sp.getString("city", "Moscow") ?: "Moscow",
-        lat = sp.getFloat("lat", 55.75f).toDouble(),
-        lon = sp.getFloat("lon", 37.62f).toDouble(),
-        wifiSsid = sp.getString("ssid", "") ?: "",
-        clearAfterImport = sp.getBoolean("clearAfter", false),
-        lastTrainingStart = sp.getLong("lastTr", 0),
         lastWatchSteps = sp.getInt("lastWatchSteps", 0),
         lastHcSteps = sp.getLong("lastHcSteps", 0L),
         lastStepsDate = sp.getString("lastStepsDate", "") ?: "",
@@ -58,9 +46,7 @@ class SettingsStore(ctx: Context) {
     fun save(s: Settings) = sp.edit()
         .putString("address", s.address).putInt("goal", s.goal).putInt("interval", s.syncIntervalMin)
         .putBoolean("mirror", s.mirrorEnabled).putStringSet("pkgs", s.allowedPkgs.toSet())
-        .putInt("brightness", s.brightness).putInt("timeout", s.timeoutS).putString("city", s.cityName)
-        .putFloat("lat", s.lat.toFloat()).putFloat("lon", s.lon.toFloat()).putString("ssid", s.wifiSsid)
-        .putBoolean("clearAfter", s.clearAfterImport).putLong("lastTr", s.lastTrainingStart)
+        .putInt("brightness", s.brightness).putInt("timeout", s.timeoutS)
         .putInt("lastWatchSteps", s.lastWatchSteps)
         .putLong("lastHcSteps", s.lastHcSteps)
         .putString("lastStepsDate", s.lastStepsDate)

@@ -661,6 +661,14 @@ static void apply_deep_fallback() {
 static const uint16_t TIMEOUTS[] = {15, 30, 60, 0};
 static int timeout_idx = 1;
 
+bool ui_power_save_state() { return power_save_on; }
+
+static void ui_apply_power_save(bool on) {
+  power_save_on = on;
+  jet_power_save(on);
+  ui_prefs.putBool("psave", on);
+}
+
 static void save_ui() {
   ui_prefs.putUChar("bright", (uint8_t)bright);
   ui_prefs.putUShort("timeout", disp_timeout_s);
@@ -2757,8 +2765,7 @@ static void detail_update(float dt) {
             save_ui();
             jet_damage(0, 52, 239, 239);
           } else if (i == 9) {
-            power_save_on = !power_save_on;
-            jet_power_save(power_save_on);
+            ui_apply_power_save(!power_save_on);
             if (vibro_on) haptics_click();
             save_ui();
             jet_damage(0, 52, 239, 239);
@@ -3968,6 +3975,7 @@ void setup() {
   if (!notif_q) notif_q = xQueueCreate(8, sizeof(NotifMsg));
   ble_set_notify_sink(ui_notify);
   ble_set_media_sink(ui_media_state);
+  ble_set_power_save_sink(ui_apply_power_save);
   charge_fx_init();
   noise_fx_init();
   speed_fx_init();

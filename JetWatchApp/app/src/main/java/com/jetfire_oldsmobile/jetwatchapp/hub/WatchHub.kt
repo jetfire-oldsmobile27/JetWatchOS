@@ -1,6 +1,7 @@
 package com.jetfire_oldsmobile.jetwatchapp.hub
 
 import android.annotation.SuppressLint
+import android.os.DeadObjectException
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Base64
@@ -31,7 +32,6 @@ data class WatchState(
     val fw: String? = null,
     val lastSync: Long = 0,
     val week: List<DayStepsItem> = emptyList(),
-    val trainings: List<Training> = emptyList(),
     val alarms: List<AlarmItem> = emptyList(),
     val hcStatus: HcStatus = HcStatus.NoPermission,
     val lastError: String? = null,
@@ -216,8 +216,18 @@ object WatchHub {
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: DeadObjectException) {
+                AppLog.e("HUB", "BLE binder died, reconnecting", e)
+                runCatching { ble.disconnect() }
+                _state.update { it.copy(conn = WatchBle.Conn.Disconnected) }
             } catch (e: Exception) {
-                AppLog.e("HUB", "loop error", e)
+                if (isDeadBinder(e)) {
+                    AppLog.e("HUB", "BLE binder died (wrapped), reconnecting", e)
+                    runCatching { ble.disconnect() }
+                    _state.update { it.copy(conn = WatchBle.Conn.Disconnected) }
+                } else {
+                    AppLog.e("HUB", "loop error", e)
+                }
             }
             delay(if (ble.conn.value == WatchBle.Conn.Ready) 1_000 else 30_000)
         }
@@ -337,36 +347,30 @@ object WatchHub {
                 }
             }
 
-            importTrainings()
-
-//            ble.request("alarm_get", timeoutMs = 12_000)?.takeIf { it.optBoolean("ok") }?.let { r ->
-//                _state.update { it.copy(alarms = r.alarmsList()) }
-//            } // @todo timeout from watch!
+            ble.request("alarm_get", timeoutMs = 4_000)?.takeIf { it.optBoolean("ok") }?.let { r ->
+                _state.update { it.copy(alarms = r.alarmsList()) }
+            }
             _state.update { it.copy(lastSync = System.currentTimeMillis()) }
             AppLog.i("HUB", "sync done")
         } catch (e: CancellationException) {
             throw e
+        } catch (e: DeadObjectException) {
+            AppLog.e("HUB", "sync failed: BLE binder died", e)
+            runCatching { ble.disconnect() }
+            _state.update { it.copy(lastError = "BLE binder died") }
         } catch (e: Exception) {
-            AppLog.e("HUB", "sync failed", e)
-            _state.update { it.copy(lastError = e.message) }
+            if (isDeadBinder(e)) {
+                AppLog.e("HUB", "sync failed: BLE binder died (wrapped)", e)
+                runCatching { ble.disconnect() }
+                _state.update { it.copy(lastError = "BLE binder died") }
+            } else {
+                AppLog.e("HUB", "sync failed", e)
+                _state.update { it.copy(lastError = e.message) }
+            }
         } finally {
             val left = 900 - (System.currentTimeMillis() - t0)
             if (left > 0) delay(left)
             _state.update { it.copy(syncing = false) }
-        }
-    }
-    private suspend fun importTrainings() {
-        val r = ble.request("training_list")?.takeIf { it.optBoolean("ok") } ?: return
-        val all = r.trainingList().sortedByDescending { it.start }
-        _state.update { it.copy(trainings = all.take(20)) }
-        val s = settings.value
-        val fresh = all.filter { it.start > s.lastTrainingStart }
-        if (fresh.isEmpty() || !hcWritable) return
-        var ok = true
-        fresh.forEach { t -> runCatching { hc.writeTraining(t) }.onFailure { ok = false; AppLog.e("HC", "write training ${t.id}", it) } }
-        if (ok) {
-            updateSettings { it.copy(lastTrainingStart = fresh.maxOf { t -> t.start }) }
-            if (s.clearAfterImport) ble.request("training_clear", mapOf("tid" to 0))
         }
     }
 
@@ -400,6 +404,10 @@ object WatchHub {
         try {
             if (ble.conn.value != WatchBle.Conn.Ready && !connectNow()) return null
             return ble.request(name, extras)
+        } catch (e: DeadObjectException) {
+            AppLog.e("HUB", "command '$name': binder died", e)
+            runCatching { ble.disconnect() }
+            return null
         } finally {
             _state.update { it.copy(inFlightCmds = it.inFlightCmds - name) }
         }
@@ -437,8 +445,6 @@ object WatchHub {
                 _state.update { it.copy(battery = pct) }
                 if (low) Notif.alert(app, 2, "Watch battery low", "T-Watch is at $pct%")
             }
-            "training_start" -> AppLog.i("HUB", "training started: ${ev.optString("type")}")
-            "training_end" -> scope.launch { syncMutex.withLock { importTrainings() } }
             "alarm" -> AppLog.i("HUB", "alarm fired idx=${ev.optInt("idx")}")
             "media_next"        -> media.next()
             "media_prev"        -> media.prev()
@@ -485,5 +491,15 @@ object WatchHub {
             ))
             AppLog.i("MIRROR", "sent $pkg ok=${r?.optBoolean("ok")}")
         }
+    }
+
+    private fun isDeadBinder(e: Throwable): Boolean {
+        var t: Throwable? = e
+        var depth = 0
+        while (t != null && depth++ < 5) {
+            if (t is DeadObjectException || (t.message?.contains("DeadObjectException") == true)) return true
+            t = t.cause
+        }
+        return false
     }
 }

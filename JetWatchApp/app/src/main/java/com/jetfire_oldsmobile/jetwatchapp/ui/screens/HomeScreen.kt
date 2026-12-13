@@ -24,7 +24,6 @@ import com.jetfire_oldsmobile.jetwatchapp.R
 import com.jetfire_oldsmobile.jetwatchapp.ble.WatchBle
 import com.jetfire_oldsmobile.jetwatchapp.health.HcStatus
 import com.jetfire_oldsmobile.jetwatchapp.hub.WatchHub
-import com.jetfire_oldsmobile.jetwatchapp.service.WatchService
 import com.jetfire_oldsmobile.jetwatchapp.ui.*
 import java.text.DateFormat
 import java.time.LocalDate
@@ -89,16 +88,11 @@ fun HomeScreen(
 
                 WatchControlButtons(vm, st, cfg, bleOk)
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.home_bg_service), Modifier.weight(1f))
-                    Switch(
-                        checked = st.serviceRunning,
-                        enabled = bleOk && busy == null,
-                        onCheckedChange = {
-                            if (it) WatchService.start(ctx) else WatchService.stop(ctx)
-                        },
-                    )
-                }
+                Text(
+                    stringResource(R.string.home_bg_service) + ": " +
+                            if (st.serviceRunning) "работает" else "запускается",
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 TextButton(onClick = onOpenLogs) { Text(stringResource(R.string.home_open_log)) }
             }
         }
@@ -110,17 +104,6 @@ fun HomeScreen(
                 syncing = st.syncing || busy == "sync",
                 onClick = onOpenStats,
             )
-        }
-
-        if (st.trainings.isNotEmpty()) item {
-            SectionCard(stringResource(R.string.home_workouts)) {
-                st.trainings.take(5).forEach { t ->
-                    Text(
-                        "${t.type} · ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(t.start * 1000))}" +
-                                " · ${t.dur / 60} min · ${t.steps} steps · ${t.dist} m"
-                    )
-                }
-            }
         }
 
         if (!bleOk || !notifOk || !listenerOk || st.hcStatus != HcStatus.Ready) item {

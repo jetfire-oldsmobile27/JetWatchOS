@@ -33,3 +33,6 @@ void ble_set_notify_sink(BleNotifySink sink);
 
 typedef void (*BleTimeoutSink)(int seconds);
 void ble_set_timeout_sink(BleTimeoutSink sink);
+
+typedef void (*BlePowerSink)(bool on);
+void ble_set_power_save_sink(BlePowerSink sink);

@@ -26,22 +26,18 @@ object Proto {
 }
 
 data class DayStepsItem(val ymd: String, val steps: Int)
+data class Training(val id: Int, val type: String, val start: Long, val dur: Long, val steps: Int, val dist: Int)
+
 data class AlarmItem(val idx: Int, val h: Int, val m: Int, val en: Boolean, val days: Int) {
     /** bit0 = Mon ... bit6 = Sun (0x1F = Mon-Fri). Confirm against firmware. */
     fun hasDay(d: Int) = days and (1 shl d) != 0
 }
-data class Training(val id: Int, val type: String, val start: Long, val dur: Long, val steps: Int, val dist: Int)
-
 fun JSONObject.daysList(): List<DayStepsItem> = optJSONArray("days").mapObjects {
     DayStepsItem(it.optString("ymd"), it.optInt("steps"))
 }
 
 fun JSONObject.alarmsList(): List<AlarmItem> = optJSONArray("alarms").mapObjects {
     AlarmItem(it.optInt("idx"), it.optInt("h"), it.optInt("m"), it.optBoolean("en"), it.optInt("days"))
-}
-
-fun JSONObject.trainingList(): List<Training> = optJSONArray("items").mapObjects {
-    Training(it.optInt("id"), it.optString("type"), it.optLong("start"), it.optLong("dur"), it.optInt("steps"), it.optInt("dist"))
 }
 
 private fun <T> JSONArray?.mapObjects(f: (JSONObject) -> T): List<T> {
