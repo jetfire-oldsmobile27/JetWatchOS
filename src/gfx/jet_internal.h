@@ -13,6 +13,9 @@ void jd_pixels(const void *src, int bytes);
 void jd_brightness(uint8_t level);
 uint8_t jd_brightness_get();
 void jd_power(bool on);
+// Сериализация команд панели с отправкой кадра из кадровой задачи.
+void jd_lock();
+void jd_unlock();
 
 // hw: touch
 bool jt_begin();

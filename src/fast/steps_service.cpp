@@ -200,7 +200,8 @@ bool steps_begin() {
 void steps_tick() {
   if (!s_ready) return;
   const uint32_t now = millis();
-  if (now - s_last_poll < 500) return;
+  const uint32_t period = jet_display_is_on() ? 500 : 1000;
+  if (now - s_last_poll < period) return;
   const uint32_t since_poll = now - s_last_poll;
   s_last_poll = now;
 

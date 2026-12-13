@@ -57,6 +57,8 @@ enum : uint32_t {
 enum { SC_FACE, SC_LIST, SC_DETAIL, SC_ABOUT, SC_FLASHLIGHT, SC_COUNT };
 static int screen = SC_FACE;
 static int detail_app = -1;
+static void app_services_suspend();
+static void app_services_resume();
 
 struct AppDef {
   const char *name;
@@ -2437,16 +2439,44 @@ static void app_services_stop() {
   if (detail_app == APP_GPS) gps_app_stop();
 }
 
+// Гасим тяжёлую периферию при выключении экрана: микрофон, GNSS, Wi-Fi.
+// При пробуждении возвращаем её только если пользователь всё ещё в приложении.
+static void app_services_suspend() {
+  JET_LOG("app: suspend screen=%d detail=%d\n", screen, detail_app);
+  if (detail_app == APP_NOISE) noise_stop();
+  if (detail_app == APP_GPS) gps_app_stop();
+  if (detail_app == APP_PC && wifi_app_state() != WIFI_APP_OFF) wifi_app_leave();
+}
+
+static void app_services_resume() {
+  JET_LOG("app: resume screen=%d detail=%d\n", screen, detail_app);
+  if (screen != SC_DETAIL) return;
+  if (detail_app == APP_NOISE) noise_start();
+  if (detail_app == APP_GPS) gps_app_start();
+  if (detail_app == APP_PC &&
+      (wifi_app_state() == WIFI_APP_OFF || wifi_app_state() == WIFI_APP_STOPPING ||
+       wifi_app_state() == WIFI_APP_ERROR)) {
+    wifi_app_enter();
+  }
+}
+
 static void open_app(int i, int origin = SC_LIST, int enter_dir = 0) {
   detail_back = origin;
-  if (screen == SC_DETAIL && i != detail_app) app_services_stop();
+  // Останавливаем службу прошлого приложения даже если экран ещё не успел
+  // перейти в SC_DETAIL (например, при вызове из отладочной команды).
+  if (i != detail_app) app_services_stop();
   trans_enter_dir = enter_dir;
   if (screen == SC_DETAIL && i != APP_PC && wifi_app_state() != WIFI_APP_OFF) wifi_app_leave();
   if (i == 0) {
     ui_back();
     return;
   }
+  const bool switching_detail = (screen == SC_DETAIL);
   detail_app = i;
+  // Прямая смена приложения внутри SC_DETAIL (например, из уведомления или
+  // отладочной команды) не запускает go(); без полного кадра на экране
+  // остаются куски предыдущего приложения.
+  if (switching_detail) jet_damage_all();
   if (i == APP_ABOUT) { about_open(); return; }
   if (i == APP_FLASHLIGHT) { flashlight_enter(); return; }
   if (i == APP_PC) { wifi_app_enter(); detail_app = APP_PC; go(SC_DETAIL); return; }
@@ -3349,7 +3379,7 @@ static void wave_wake_tick() {
 
 static void battery_poll() {
 // батарея
-const uint32_t batt_period = 250;
+const uint32_t batt_period = jet_display_is_on() ? 250 : 1000;
 if (jet_ms() - battery_at > batt_period) {
   battery_at = jet_ms();
   const JetBattery b = jet_battery_now();
@@ -3642,7 +3672,17 @@ static void update(float dt) {
     return;
   }
   const bool disp_on = jet_display_is_on();
-  if (disp_on && !display_was_on) face_clear_needed = true;
+  if (disp_on && !display_was_on) {
+    face_clear_needed = true;
+    // Пробуждение — это активность. Ставим метку до проверки таймаута ниже:
+    // иначе первый же кадр после jet_display_on(true) может увидеть старое
+    // last_activity и мгновенно погасить экран обратно.
+    last_activity = jet_ms();
+    // Панель выходила из sleep: в её GRAM мог остаться старый кадр, а
+    // приложение — успеть смениться. Полный кадр обязателен.
+    jet_damage_all();
+    app_services_resume();
+  }
   display_was_on = disp_on;
   const bool boot = jet_boot_pressed();
   const bool power = jet_power_pressed();
@@ -3715,7 +3755,12 @@ static void update(float dt) {
   if (screen == SC_FLASHLIGHT) last_activity = jet_ms();
   if (disp_timeout_s && (int32_t)(jet_ms() - last_activity) > (int32_t)disp_timeout_s * 1000) {
     note_display_off();
+    display_was_on = false;
+    // Сначала гасим экран и снимаем нагрузку с кадровой задачи, потом
+    // выключаем GNSS/микрофон/Wi-Fi: иначе I2C-запись рельсов может
+    // не успеть из-за полной перерисовки GPS-циферблата.
     jet_display_on(false);
+    app_services_suspend();
     JET_LOG("display: off after %u s\n", (unsigned)disp_timeout_s);
     return;
   }
@@ -4125,14 +4170,23 @@ static void serial_cmd() {
         jet_brightness(bright);
         jet_damage_all();
         break;
+      case 'P':
+        jet_power_report();
+        JET_LOG("ui: screen=%d detail=%d trans=%d display=%d off_at=%u\n",
+                screen, detail_app, trans_active ? 1 : 0, jet_display_is_on() ? 1 : 0,
+                (unsigned)off_at_ms);
+        break;
       case 'p': {
         const bool on = !jet_display_is_on();
         if (!on) {
           note_display_off();
+          display_was_on = false;
+          jet_display_on(false);
+          app_services_suspend();
         } else {
           apply_deep_fallback();
+          jet_display_on(true);
         }
-        jet_display_on(on);
         if (on) {
           last_activity = jet_ms();
           swallow_touch = true;
@@ -4228,6 +4282,7 @@ void loop() {
   }
   steps_tick();
   steps_sw_tick();
+  gps_power_tick();
   wave_wake_tick();
   about_tick();
   static uint32_t sys_at = 0;

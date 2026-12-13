@@ -5,6 +5,8 @@
 
 static gps::GpsSession s_session;
 static bool s_started;
+static uint8_t s_off_retries;
+static uint32_t s_off_retry_at;
 static char s_line[128];
 static int s_n;
 static int s_sats_used = 0, s_sats_view = 0;
@@ -69,6 +71,7 @@ static void handle_line(char *line) {
 void gps_app_start() {
   if (s_started) return;
   s_started = true;
+  s_off_retries = 0;
   s_n = 0;
   s_sats_used = s_sats_view = 0;
   s_hdop = 99.f;
@@ -85,8 +88,29 @@ void gps_app_stop() {
   s_started = false;
   s_session.leave();
   Serial1.end();
-  jet_gps_power(false);
-  JET_LOG("gps: UART stopped\n");
+  // Пока GNSS-рейка выключена, линии UART не должны подпитывать модуль
+  // через свои защитные диоды. Отпускаем их в open-drain/вход.
+  pinMode(41, OPEN_DRAIN);
+  pinMode(42, OPEN_DRAIN);
+  if (!jet_gps_power(false)) {
+    // Полная перерисовка GPS-циферблата может вытеснить loop() так, что
+    // I2C-запись не успеет. Добиваем рельсы из loop(), когда экран уже
+    // погашен/приложение закрыто.
+    s_off_retries = 4;
+    s_off_retry_at = millis() + 100;
+  }
+  JET_LOG("gps: UART stopped, rails off\n");
+}
+
+void gps_power_tick() {
+  if (!s_off_retries) return;
+  if ((int32_t)(millis() - s_off_retry_at) < 0) return;
+  if (jet_gps_power(false)) {
+    s_off_retries = 0;
+    return;
+  }
+  if (--s_off_retries == 0) JET_LOG("gps: rails off failed after retries\n");
+  else s_off_retry_at = millis() + 250;
 }
 
 void gps_app_tick() {

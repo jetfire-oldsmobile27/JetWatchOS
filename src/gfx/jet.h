@@ -145,8 +145,12 @@ JetBattery jet_battery_now();  // без 2-секундного кэша (для
 // Зарядный ток AXP2101: только 100/200/300/400 мА, выше 400 не выставляется.
 uint16_t jet_charge_current_ma();
 bool jet_set_charge_current_ma(uint16_t ma);
-// Питание GPS-рейки (DC3/DC4): включать только на время приложения «Скорость».
-void jet_gps_power(bool on);
+// Питание GNSS-рейки (DC3/DC4/BLDO1): включать только на время приложения
+// «Скорость». На Plus-ревизии GNSS сидит на BLDO1, на старой — на DC3,
+// на LS550G нужны DC4 (0.85 В) и BLDO1.
+bool jet_gps_power(bool on);  // true — рельсы удалось переключить
+// Диагностика: текущая частота, состояние экрана и включённые рельсы PMU.
+void jet_power_report();
 
 // ---------------- system ----------------
 void jet_set_cpu_mhz(uint32_t mhz);

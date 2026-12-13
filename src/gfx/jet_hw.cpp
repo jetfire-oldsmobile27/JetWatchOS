@@ -14,6 +14,8 @@
 #include <driver/spi_master.h>
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 
 // ---------------- пины платы ----------------
 #define PIN_DISP_SCK 18
@@ -37,16 +39,34 @@ static i2c_master_bus_handle_t pmu_bus;
 static i2c_master_dev_handle_t pmu_dev;
 
 static bool pmu_r(uint8_t reg, uint8_t *buf, int n) {
-  return pmu_dev && i2c_master_transmit_receive(pmu_dev, &reg, 1, buf, n, 50) == ESP_OK;
+  if (!pmu_dev) return false;
+  for (int i = 0; i < 4; i++) {
+    if (i2c_master_transmit_receive(pmu_dev, &reg, 1, buf, n, 100) == ESP_OK) return true;
+    // Кадровая задача с полным перерисовыванием GPS-циферблата может
+    // вытеснять loop() дольше таймаута I2C. Повторяем, а не теряем запись
+    // управления рельсами.
+    delay(2);
+  }
+  return false;
 }
 static bool pmu_w(uint8_t reg, uint8_t val) {
+  if (!pmu_dev) return false;
   const uint8_t b[2] = {reg, val};
-  return pmu_dev && i2c_master_transmit(pmu_dev, b, 2, 50) == ESP_OK;
+  for (int i = 0; i < 4; i++) {
+    if (i2c_master_transmit(pmu_dev, b, 2, 100) == ESP_OK) return true;
+    delay(2);
+  }
+  return false;
 }
 static bool pmu_set(uint8_t reg, uint8_t bits) {
   uint8_t v = 0;
   if (!pmu_r(reg, &v, 1)) return false;
   return pmu_w(reg, v | bits);
+}
+static bool pmu_clear(uint8_t reg, uint8_t bits) {
+  uint8_t v = 0;
+  if (!pmu_r(reg, &v, 1)) return false;
+  return pmu_w(reg, v & (uint8_t)~bits);
 }
 
 bool jpmu_begin() {
@@ -68,19 +88,21 @@ bool jpmu_begin() {
   dc.scl_speed_hz = 400000;
   if (i2c_master_bus_add_device(pmu_bus, &dc, &pmu_dev) != ESP_OK) return false;
 
-  // ALDO2 (подсветка) и ALDO3 (экран + тач) — 3.3 В
+  // ALDO2 (подсветка) и ALDO3 (экран + тач) — 3.3 В.
   uint8_t v = 0;
   if (pmu_r(0x93, &v, 1)) pmu_w(0x93, (uint8_t)((v & 0xE0) | 28));
   if (pmu_r(0x94, &v, 1)) pmu_w(0x94, (uint8_t)((v & 0xE0) | 28));
-  if (pmu_r(0x90, &v, 1)) pmu_w(0x90, (uint8_t)(v | 0x06));  // ALDO2 | ALDO3
-  // BLDO2 = питание DRV2605 (вибромотор). После полного отключения PMU
-  // канал выключен, поэтому включаем его и ставим 3.3 В на каждом старте.
+  if (pmu_r(0x90, &v, 1)) pmu_w(0x90, (uint8_t)((v | 0x06) & ~0x08));  // ALDO2|ALDO3, ALDO4 off
+  // BLDO2 = питание/EN DRV2605 (вибромотор). Нужен только для вибрации,
+  // но включаем на старте: это не влияет на сон экрана.
   if (pmu_r(0x97, &v, 1)) pmu_w(0x97, (uint8_t)((v & 0xE0) | 28));
   if (pmu_r(0x90, &v, 1)) pmu_w(0x90, (uint8_t)(v | 0x20));  // BLDO2 on
-  // BLDO1 — GPS/IR-линия на Plus-плате; тоже 3.3 В, чтобы ИК-передатчик
-  // не оставался без питания после холодного старта.
+  // BLDO1 — GNSS на Plus-ревизии. Ставим 3.3 В, но НЕ включаем: модуль
+  // должен получать питание только на время приложения «Скорость».
   if (pmu_r(0x96, &v, 1)) pmu_w(0x96, (uint8_t)((v & 0xE0) | 28));
-  if (pmu_r(0x90, &v, 1)) pmu_w(0x90, (uint8_t)(v | 0x10));  // BLDO1 on
+  pmu_clear(0x90, 0x10);  // BLDO1 off
+  // DC3 (GNSS старой ревизии) и DC4 (LS550G) тоже не должны висеть включёнными.
+  pmu_clear(0x80, 0x0C);
   // Короткое нажатие боковой кнопки питания (PKEY) — как BOOT-кнопка.
   pmu_set(0x41, 0x08);   // IRQ enable: PKEY short press
   pmu_w(0x49, 0x08);     // очистить старый статус
@@ -89,7 +111,7 @@ bool jpmu_begin() {
   pmu_set(0x18, 0x08);
   pmu_set(0x68, 0x01);
   delay(30);
-  JET_LOG("pmu: AXP2101 ok (ALDO2/ALDO3 3.3V)\n");
+  JET_LOG("pmu: AXP2101 ok (ALDO2/ALDO3 on, GNSS/LoRa rails off)\n");
   return true;
 }
 
@@ -114,20 +136,28 @@ bool jpmu_rtc(int &year, int &mon, int &day, int &hour, int &min, int &sec) {
   return true;
 }
 
-void jet_gps_power(bool on) {
-  if (!pmu_dev) return;
+bool jet_gps_power(bool on) {
+  if (!pmu_dev) return false;
   uint8_t v = 0;
+  bool ok = true;
   if (on) {
-    if (pmu_r(0x84, &v, 1)) pmu_w(0x84, (uint8_t)((v & 0x80) | 0x69));
-    if (pmu_r(0x85, &v, 1)) pmu_w(0x85, (uint8_t)((v & 0x80) | 0x23));
-    if (pmu_r(0x80, &v, 1)) pmu_w(0x80, (uint8_t)(v | 0x0C));  // DC3 + DC4
+    // DC3 — ранние ревизии без кнопок BOOT/RST. DC4 — только LS550G (0.85 В).
+    // BLDO1 — Plus-ревизия с кнопками на корпусе. Включаем все три: лишние
+    // рельсы на конкретной ревизии ни к чему не подключены.
+    if (pmu_r(0x84, &v, 1)) ok &= pmu_w(0x84, (uint8_t)((v & 0x80) | 0x69)); else ok = false;
+    if (pmu_r(0x85, &v, 1)) ok &= pmu_w(0x85, (uint8_t)((v & 0x80) | 0x23)); else ok = false;
+    if (pmu_r(0x96, &v, 1)) ok &= pmu_w(0x96, (uint8_t)((v & 0xE0) | 28)); else ok = false;
+    if (pmu_r(0x80, &v, 1)) ok &= pmu_w(0x80, (uint8_t)(v | 0x0C)); else ok = false;
+    ok &= pmu_set(0x90, 0x10);                                      // BLDO1
     delay(30);
-    JET_LOG("gps: power on (DC3/DC4)\n");
+    JET_LOG("gps: power on (DC3/DC4/BLDO1) %s\n", ok ? "OK" : "FAIL");
   } else {
-    if (pmu_r(0x80, &v, 1)) pmu_w(0x80, (uint8_t)(v & ~0x08));  // DC4 off
-    if (pmu_r(0x80, &v, 1)) pmu_w(0x80, (uint8_t)(v & ~0x04));  // DC3 off
-    JET_LOG("gps: power off\n");
+    const bool a = pmu_clear(0x80, 0x0C);  // DC3 + DC4 off
+    const bool b = pmu_clear(0x90, 0x10);  // BLDO1 off
+    ok = a && b;
+    JET_LOG("gps: power off (DC3/DC4/BLDO1) %s\n", ok ? "OK" : "FAIL");
   }
+  return ok;
 }
 
 JetBattery jpmu_battery() {
@@ -181,6 +211,14 @@ static spi_device_handle_t disp;
 static bool disp_on = true;
 static bool power_save_mode;
 static uint8_t disp_level = 255;
+static SemaphoreHandle_t disp_mux;
+
+void jd_lock() {
+  if (disp_mux) xSemaphoreTake(disp_mux, portMAX_DELAY);
+}
+void jd_unlock() {
+  if (disp_mux) xSemaphoreGive(disp_mux);
+}
 
 static void dc(int v) {
   gpio_set_level((gpio_num_t)PIN_DISP_DC, v);
@@ -266,6 +304,7 @@ void jd_send(int x0, int y, int w, int rows, const uint16_t *src) {
 }
 
 void jd_begin(uint8_t brightness) {
+  if (!disp_mux) disp_mux = xSemaphoreCreateMutex();
   gpio_set_direction((gpio_num_t)PIN_DISP_DC, GPIO_MODE_OUTPUT);
   gpio_set_direction((gpio_num_t)PIN_DISP_CS, GPIO_MODE_OUTPUT);
   gpio_set_level((gpio_num_t)PIN_DISP_CS, 1);
@@ -341,21 +380,31 @@ uint8_t jd_brightness_get() {
 
 void jd_power(bool on) {
   if (on == disp_on) return;
+  jd_lock();
   disp_on = on;
   if (on) {
-    // пробуждение: полная частота, либо 160 МГц в энергосбережении
-    setCpuFrequencyMhz(power_save_mode ? 160 : 240);
-    cmd(0x29);
+    // пробуждение: полная частота, либо 160 МГц в энергосбережении.
+    // ALDO2 (подсветка) включаем до ШИМ, иначе на панели будет вспышка.
+    pmu_set(0x90, 0x02);  // ALDO2 on
+    delay(3);
+    cmd(0x11);  // sleep out
+    delay(120);
+    cmd(0x29);  // display on
     backlight(disp_level);
-    JET_LOG("disp: on, cpu %d MHz\n", (int)getCpuFrequencyMhz());
+    setCpuFrequencyMhz(power_save_mode ? 160 : 240);
+    JET_LOG("disp: on, cpu %d MHz, ALDO2 on\n", (int)getCpuFrequencyMhz());
   } else {
     backlight(0);
-    cmd(0x28);
+    cmd(0x28);  // display off
+    delay(5);
+    cmd(0x10);  // sleep in: панель почти не потребляет, GRAM не трогаем
+    pmu_clear(0x90, 0x02);  // ALDO2 off: убираем подсветку полностью
     // простой: экран погашен — сбрасываем частоту ядра, чтобы снизить потребление.
-    // BLE/touch продолжают работать на 80 МГц.
+    // BLE/touch продолжают работать на 80 МГц, ALDO3 (экран+тач) остаётся.
     setCpuFrequencyMhz(80);
-    JET_LOG("disp: off, cpu %d MHz\n", (int)getCpuFrequencyMhz());
+    JET_LOG("disp: off, cpu %d MHz, ALDO2 off, panel sleep\n", (int)getCpuFrequencyMhz());
   }
+  jd_unlock();
 }
 
 void jet_power_save(bool on) {
@@ -365,6 +414,17 @@ void jet_power_save(bool on) {
   JET_LOG("power: save=%d, cpu=%d MHz\n", on ? 1 : 0, (int)getCpuFrequencyMhz());
 }
 bool jet_power_save_get() { return power_save_mode; }
+
+void jet_power_report() {
+  uint8_t en90 = 0, en80 = 0;
+  pmu_r(0x90, &en90, 1);
+  pmu_r(0x80, &en80, 1);
+  JET_LOG("power: cpu=%d disp=%d save=%d en90=0x%02X en80=0x%02X "
+          "(ALDO2=%d ALDO3=%d ALDO4=%d BLDO1=%d BLDO2=%d DC3=%d DC4=%d)\n",
+          (int)getCpuFrequencyMhz(), disp_on ? 1 : 0, power_save_mode ? 1 : 0,
+          en90, en80, !!(en90 & 0x02), !!(en90 & 0x04), !!(en90 & 0x08),
+          !!(en90 & 0x10), !!(en90 & 0x20), !!(en80 & 0x04), !!(en80 & 0x08));
+}
 
 // ============================================================================
 //  Тач FT6X36

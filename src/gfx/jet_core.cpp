@@ -77,6 +77,7 @@ bool jet_has_damage() {
 static uint16_t *packbuf;
 
 static void flush_frame() {
+  jd_lock();
   for (int b = 0; b < JET_BANDS; b++) {
     const int x0 = jdmg_x0[b], x1 = jdmg_x1[b];
     if (x1 < x0) continue;
@@ -102,6 +103,7 @@ static void flush_frame() {
       jd_send(x0, y, w, rows, packbuf);
     }
   }
+  jd_unlock();
 }
 
 // ---------------- палец ----------------
@@ -229,9 +231,24 @@ void jet_brightness(uint8_t level) {
 uint8_t jet_brightness_get() {
   return jd_brightness_get();
 }
+static volatile uint32_t frame_hz = 60;
+
+static void frame_set_hz(uint32_t hz) {
+  if (!frame_timer || hz == frame_hz) return;
+  // restart атомарно меняет период уже запущенного таймера. Отдельные
+  // stop/start оставляли окно, в котором таймер мог остаться остановленным.
+  const esp_err_t e = esp_timer_restart(frame_timer, 1000000 / hz);
+  if (e == ESP_OK) frame_hz = hz;
+  JET_LOG("frame: %u Hz (%s)\n", (unsigned)hz, esp_err_to_name(e));
+}
+
 void jet_display_on(bool on) {
   m_display_on = on;
   jd_power(on);
+  // Погашенный экран не нужно обновлять 60 раз в секунду: оставляем 10 Гц
+  // для опроса кнопок/касания и таймаутов. Это заметно уменьшает число
+  // пробуждений ядра, пока часы лежат без движения.
+  frame_set_hz(on ? 60 : 10);
 }
 bool jet_display_is_on() {
   return m_display_on;
@@ -276,7 +293,7 @@ static void frame_task_body(void *) {
     stat_ticks++;
     const uint32_t t0 = jet_us();
     jet_finger_update();
-    if (m_update) m_update(1.0f / 60.0f);
+    if (m_update) m_update(1.0f / (float)frame_hz);
     if (!jet_has_damage()) {
       if (jet_ms() - stat_at > 5000) {
         stat_at = jet_ms();
@@ -368,14 +385,16 @@ bool jet_begin(JetUpdate update, JetDraw draw, const JetConfig &cfg) {
   xTaskCreatePinnedToCore(frame_task_body, "jet_frame", 4096, nullptr, 6, &frame_task, 1);
   esp_timer_create_args_t ta = {};
   ta.callback = frame_cb;
-  ta.name = "jet_60hz";
-  if (esp_timer_create(&ta, &frame_timer) == ESP_OK) esp_timer_start_periodic(frame_timer, 1000000 / 60);
+  ta.name = "jet_tick";
+  if (esp_timer_create(&ta, &frame_timer) == ESP_OK) esp_timer_start_periodic(frame_timer, 1000000 / frame_hz);
   JET_LOG("jet: %d MHz, fb %d KB, %d bands\n", (int)(getCpuFrequencyMhz()), (JET_W * JET_H * 2) / 1024, JET_BANDS);
   return true;
 }
 
 void jet_loop() {
-  delay(10);
+  // На погашенном экране главный цикл тоже можно будить реже: BLE-очередь,
+  // шагомер и будильник не требуют 100 Гц. 30 Гц оставляем для жеста взмаха.
+  delay(m_display_on ? 10 : 30);
 }
 
 void jet_set_cpu_mhz(uint32_t mhz) {
