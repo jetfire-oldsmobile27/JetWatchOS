@@ -150,6 +150,8 @@ void jet_gps_power(bool on);
 
 // ---------------- system ----------------
 void jet_set_cpu_mhz(uint32_t mhz);
+void jet_power_save(bool on);  // 160 МГц на экране, 80 МГц в простое; BLE остаётся
+bool jet_power_save_get();
 void *jet_i2c_bus();  // IDF i2c_master_bus_handle_t (PMU/RTC/BMA423)
 void jet_logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 #define JET_LOG(...) jet_logf(__VA_ARGS__)

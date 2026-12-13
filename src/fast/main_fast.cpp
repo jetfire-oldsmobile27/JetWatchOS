@@ -185,6 +185,16 @@ static char clock_str[8] = "00:00";
 static char clock_old[8] = "00:00";
 static bool clock_scramble;
 static bool scramble_on = true;
+static bool dock_ignore;
+static bool power_save_on;
+static int dock_period = 10;
+static bool dock_active;
+static float dock_t, dock_anim_t;
+static int dock_card;
+static int dock_prev_card;
+static int dock_slide_dir;
+static float dock_slide_t = 1.0f;
+static uint16_t *dock_snap;
 static uint32_t scramble_at;
 static uint32_t last_scramble;
 static bool scramble_swallow_touch;
@@ -659,6 +669,9 @@ static void save_ui() {
   ui_prefs.putBool("swstep", sw_steps_on);
   ui_prefs.putBool("wave", wave_wake_on);
   ui_prefs.putBool("scramble", scramble_on);
+  ui_prefs.putBool("dockign", dock_ignore);
+  ui_prefs.putUChar("dockper", (uint8_t)dock_period);
+  ui_prefs.putBool("psave", power_save_on);
   ui_prefs.putUShort("chg", charge_ma);
 }
 
@@ -733,6 +746,7 @@ static float charge_t;
 static float ma_disp;
 static bool usb_prev;
 static bool battery_usb;
+static bool battery_boot_poll = true;
 static NoiseUi noise_ui;
 static float noise_t;
 static float speed_t, speed_scale = 60.f;
@@ -1050,7 +1064,7 @@ static void draw_switch(float x, float y, bool on, float a) {
 }
 
 static float settings_max() {
-  const float content = 7 * 76.0f - 12.0f;
+  const float content = 10 * 76.0f - 12.0f;
   const float view = 186.0f;
   return content > view ? content - view : 0;
 }
@@ -1092,6 +1106,21 @@ static void draw_setting_icon(int i, float cx, float cy, float a) {
       jet_line(cx, cy, cx, cy - 6, 1.6f, C_TEXT2, a);
       jet_line(cx, cy, cx + 5, cy + 3, 1.6f, C_TEXT2, a);
       break;
+    case 7:  // док-станция
+      jet_rrect(cx - 9, cy + 2, cx + 9, cy + 9, 2, C_TEXT2, a);
+      jet_rrect(cx - 5, cy - 7, cx + 5, cy + 1, 3, C_TEXT2, a);
+      jet_line(cx, cy + 2, cx, cy - 1, 2, C_TEXT2, a);
+      break;
+    case 8:  // интервал
+      jet_ring(cx, cy, 9, 2, 0.72f, C_TEXT2, 0x2A2A30, a);
+      jet_line(cx, cy, cx, cy - 6, 1.6f, C_TEXT2, a);
+      jet_line(cx, cy, cx + 5, cy + 2, 1.6f, C_TEXT2, a);
+      break;
+    case 9:  // энергосбережение
+      jet_rrect(cx - 7, cy - 9, cx + 7, cy + 9, 3, C_TEXT2, a);
+      jet_rrect(cx - 4, cy - 6, cx + 4, cy + 6, 2, 0x000000, a);
+      jet_line(cx + 6, cy + 2, cx + 10, cy - 4, 2, C_TEXT2, a);
+      break;
     default:  // пробуждение взмахом: ладонь + дуга движения
       jet_rrect(cx - 5, cy - 1, cx + 5, cy + 9, 3, 0x6DD58C, a);
       jet_line(cx - 4, cy - 1, cx - 4, cy - 8, 2, 0x6DD58C, a);
@@ -1111,7 +1140,7 @@ static void draw_setting_tile(int i, float y, float a, bool pressed, float sc) {
   jet_circle(X(-80), Y(0), 20 * sc, mix(bg, C_TEXT2, 0.16f), a);
   draw_setting_icon(i, X(-80), Y(0), a);
   char b[40];
-  static const char *const titles[7] = {"Яркость", "Экран", "Звук касаний", "Вибрация", "Шагомер", "Пробуждение", "Цифры часов"};
+  static const char *const titles[10] = {"Яркость", "Экран", "Звук касаний", "Вибрация", "Шагомер", "Пробуждение", "Цифры часов", "Док-режим", "Переключение", "Энергосбережение"};
   const float tw = jet_text_width(jet_font_16, titles[i]);
   const float tmax = (i <= 1) ? 100.0f : 92.0f;
   const float tsc = tw > tmax ? tmax / tw : 1.0f;
@@ -1156,10 +1185,42 @@ static void draw_setting_tile(int i, float y, float a, bool pressed, float sc) {
     draw_switch(X(48), Y(-12), sw_steps_on, a);
     return;
   }
-  { const char *sub = wave_wake_on ? "взмахом · вкл" : "взмахом · выкл";
-    const int sw = jet_text_width(jet_font_12, sub); const float ssc = sw > 92 ? 92.0f / sw : 1.0f;
-    jet_text(jet_font_12, sub, X(-52), Y(13), C_TEXT3, a, 0, bg, ssc * sc); }
-  draw_switch(X(48), Y(-12), wave_wake_on, a);
+  if (i == 5) {
+    { const char *sub = wave_wake_on ? "взмахом · вкл" : "взмахом · выкл";
+      const int sw = jet_text_width(jet_font_12, sub); const float ssc = sw > 92 ? 92.0f / sw : 1.0f;
+      jet_text(jet_font_12, sub, X(-52), Y(13), C_TEXT3, a, 0, bg, ssc * sc); }
+    draw_switch(X(48), Y(-12), wave_wake_on, a);
+    return;
+  }
+  if (i == 6) {
+    { const char *sub = scramble_on ? "раз в минуту" : "выключено";
+      const int sw = jet_text_width(jet_font_12, sub); const float ssc = sw > 92 ? 92.0f / sw : 1.0f;
+      jet_text(jet_font_12, sub, X(-52), Y(13), C_TEXT3, a, 0, bg, ssc * sc); }
+    draw_switch(X(48), Y(-12), scramble_on, a);
+    return;
+  }
+  if (i == 7) {
+    { const char *sub = dock_ignore ? "игнорировать · вкл" : "игнорировать · выкл";
+      const int sw = jet_text_width(jet_font_12, sub); const float ssc = sw > 92 ? 92.0f / sw : 1.0f;
+      jet_text(jet_font_12, sub, X(-52), Y(13), C_TEXT3, a, 0, bg, ssc * sc); }
+    draw_switch(X(48), Y(-12), dock_ignore, a);
+    return;
+  }
+  if (i == 8) {
+    char pb[12]; snprintf(pb, sizeof(pb), "%d с", dock_period);
+    jet_text(jet_font_12, pb, X(104), Y(-21), C_TEXT2, a, 2, bg, sc);
+    { const char *sub = "карусель карточек";
+      const int sw = jet_text_width(jet_font_12, sub); const float ssc = sw > 92 ? 92.0f / sw : 1.0f;
+      jet_text(jet_font_12, sub, X(-52), Y(13), C_TEXT3, a, 0, bg, ssc * sc); }
+    return;
+  }
+  if (i == 9) {
+    { const char *sub = power_save_on ? "160 МГц · вкл" : "выключено";
+      const int sw = jet_text_width(jet_font_12, sub); const float ssc = sw > 92 ? 92.0f / sw : 1.0f;
+      jet_text(jet_font_12, sub, X(-52), Y(13), C_TEXT3, a, 0, bg, ssc * sc); }
+    draw_switch(X(48), Y(-12), power_save_on, a);
+    return;
+  }
 }
 
 static void draw_detail_settings(float a, float dy) {
@@ -1169,7 +1230,7 @@ static void draw_detail_settings(float a, float dy) {
     set_s.x = set_s.target = 0;
   }
   jet_clip(0, 52, 239, 239);
-  for (int i = 0; i < 7; i++) {
+  for (int i = 0; i < 10; i++) {
     const float y = 52 + i * 76 - set_scroll + dy;
     if (y + 64 < 50 || y > 242) continue;
     const bool pressed = jet_finger.down && !set_drag && jet_finger.y > y && jet_finger.y < y + 64 &&
@@ -2100,8 +2161,162 @@ static void draw_detail(float a, float dy) {
   }
 }
 
+static bool dock_timer_used() {
+  return timer_run || tmr_finished || tmr_left < tmr_dur - 0.1f || tm_mode == 1;
+}
+
+static int dock_cards() {
+  int n = 3;  // face, calendar, steps
+  if (notif_n > 0) n++;
+  if (alarm_enabled()) n++;
+  if (dock_timer_used()) n++;
+  return n;
+}
+
+static void dock_bg(float a) {
+  // вертикальный градиент тёмно-красного
+  for (int i = 0; i < 12; i++) {
+    const float k = i / 11.0f;
+    const uint32_t c = mix(0x120203, 0x421009, k);
+    jet_rect(0, i * 20, 239, (i + 1) * 20, mix(0x000000, c, a));
+  }
+}
+
+static void dock_frame(float a) {
+  jet_rrect(6, 6, 233, 233, 34, mix(0x000000, 0xFF453A, 0.55f * a));
+  jet_rrect(8, 8, 231, 231, 32, 0x000000);
+}
+
+static void dock_pct(int n, int cur, float a) {
+  const float w = 7.0f;
+  const float x0 = 120 - (n - 1) * w * 0.5f;
+  for (int i = 0; i < n; i++)
+    jet_circle(x0 + i * w, 222, i == cur ? 2.6f : 1.7f,
+               i == cur ? 0xFF6B61 : mix(0x000000, 0x7A1A14, a), a);
+}
+
+static void draw_dock_face(float a, float dy) {
+  dock_frame(a);
+  jet_text(jet_font_12, "DOCK", 120, 24 + dy, 0x9E2A22, a, 1, 0);
+  const float top = 84 + dy - jet_text_mid(jet_font_60, clock_str);
+  jet_text(jet_font_60, clock_str, 120, top, 0xFF5A4E, a, 1, 0);
+  jet_text(jet_font_16, date_str, 120, 172 + dy, 0xA83A31, a, 1, 0);
+  jet_text(jet_font_12, "внешнее питание", 120, 196 + dy, 0x7A2A24, a, 1, 0);
+}
+
+static void draw_dock_calendar(float a, float dy) {
+  dock_frame(a);
+  static const char *const MON[] = {"ЯНВАРЬ", "ФЕВРАЛЬ", "МАРТ", "АПРЕЛЬ", "МАЙ", "ИЮНЬ",
+                                    "ИЮЛЬ", "АВГУСТ", "СЕНТЯБРЬ", "ОКТЯБРЬ", "НОЯБРЬ", "ДЕКАБРЬ"};
+  static const uint8_t DIM[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  const int year = now_tm.tm_year + 1900, mon = now_tm.tm_mon, today = now_tm.tm_mday;
+  char b[32];
+  snprintf(b, sizeof(b), "%s %d", MON[mon], year);
+  jet_text(jet_font_16, b, 120, 22 + dy, 0xFF5A4E, a, 1, 0);
+  static const char *const WD[] = {"ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"};
+  for (int i = 0; i < 7; i++) jet_text(jet_font_12, WD[i], 24 + i * 33, 48 + dy, 0x8D2B24, a, 1, 0);
+  struct tm first = {};
+  first.tm_year = now_tm.tm_year;
+  first.tm_mon = mon;
+  first.tm_mday = 1;
+  first.tm_hour = 12;
+  mktime(&first);
+  int lead = (first.tm_wday + 6) % 7;
+  int days = DIM[mon];
+  if (mon == 1 && ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0)) days = 29;
+  for (int d = 1; d <= days; d++) {
+    const int cell = lead + d - 1;
+    const int col = cell % 7, row = cell / 7;
+    const float x = 24 + col * 33, y = 70 + row * 25 + dy;
+    if (d == today) jet_circle(x, y, 10, 0xFF453A, a);
+    char t[4]; snprintf(t, sizeof(t), "%d", d);
+    jet_text(jet_font_12, t, x, y - 7, d == today ? 0xFFFFFF : 0xC45A4F, a, 1, 0);
+  }
+}
+
+static void draw_dock_steps(float a, float dy) {
+  dock_frame(a);
+  jet_text(jet_font_16, "ШАГИ", 120, 28 + dy, 0xA83A31, a, 1, 0);
+  char b[16];
+  snprintf(b, sizeof(b), "%lu", (unsigned long)steps_today());
+  const float sc = strlen(b) > 4 ? 0.82f : 1.0f;
+  jet_text(jet_font_60, b, 120, 82 + dy, 0xFF5A4E, a, 1, 0, sc);
+  const float k = jet_clamp01(steps_today() / 10000.0f);
+  jet_rrect(34, 164 + dy, 206, 174 + dy, 5, 0x2A0A08, a);
+  jet_rrect(34, 164 + dy, 34 + 172 * k, 174 + dy, 5, 0xFF453A, a);
+  jet_text(jet_font_16, "из 10 000", 120, 190 + dy, 0xC45A4F, a, 1, 0);
+}
+
+static void draw_dock_notif(float a, float dy) {
+  dock_frame(a);
+  if (!notif_n) return;
+  const Notif &n = notifs[0];
+  jet_text(jet_font_16, n.app, 120, 30 + dy, 0xA83A31, a, 1, 0);
+  const int tw = jet_text_width(jet_font_24, n.title);
+  const float sc = tw > 196 ? 196.0f / tw : 1.0f;
+  jet_text(jet_font_24, n.title, 120, 64 + dy, 0xFF5A4E, a, 1, 0, sc);
+  notif_wrap(jet_font_16, n.body, 120, 118 + dy, 196, 0xD86A5E, a, 4, 1);
+}
+
+static void draw_dock_alarm(float a, float dy) {
+  dock_frame(a);
+  jet_text(jet_font_16, "БУДИЛЬНИК", 120, 34 + dy, 0xA83A31, a, 1, 0);
+  char b[8];
+  snprintf(b, sizeof(b), "%02u:%02u", alarm_minutes() / 60, alarm_minutes() % 60);
+  jet_text(jet_font_60, b, 120, 92 + dy, 0xFF5A4E, a, 1, 0);
+  jet_text(jet_font_16, "включён", 120, 170 + dy, 0xD86A5E, a, 1, 0);
+}
+
+static void draw_dock_timer(float a, float dy) {
+  dock_frame(a);
+  jet_text(jet_font_16, "ТАЙМЕР", 120, 30 + dy, 0xA83A31, a, 1, 0);
+  char b[16];
+  fmt_time(b, sizeof(b), tmr_left);
+  jet_text(jet_font_60, b, 120, 88 + dy, 0xFF5A4E, a, 1, 0);
+  jet_text(jet_font_16, tmr_finished ? "готово" : (timer_run ? "идёт" : "пауза"),
+           120, 170 + dy, 0xD86A5E, a, 1, 0);
+}
+
+static void dock_switch(int dir) {
+  const int total = dock_cards();
+  if (total <= 1) return;
+  if (!dock_snap) dock_snap = (uint16_t *)heap_caps_malloc((size_t)JET_W * JET_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (dock_snap) {
+    jet_snapshot(dock_snap);
+    dock_prev_card = dock_card;
+    dock_slide_dir = dir;
+    dock_slide_t = 0;
+  }
+  dock_card = (dock_card + (dir > 0 ? 1 : total - 1)) % total;
+  dock_t = 0;
+}
+
+static void draw_dock(float a, float dy) {
+  const float p = jet_clamp01(dock_anim_t / 0.5f);
+  if (p < 1.0f) draw_face(a * (1.0f - p), dy, true, true);
+  const float ra = a * p;
+  dock_bg(ra);
+  const int total = dock_cards();
+  if (dock_card >= total) dock_card = 0;
+  int idx = dock_card;
+  const bool has_notif = notif_n > 0, has_alarm = alarm_enabled(), has_timer = dock_timer_used();
+  if (idx == 0) draw_dock_face(ra, dy);
+  else if (idx == 1) draw_dock_calendar(ra, dy);
+  else if (idx == 2) draw_dock_steps(ra, dy);
+  else if (has_notif && idx == 3) { draw_dock_notif(ra, dy); if (has_alarm) idx++; }
+  else if (has_alarm && idx == (has_notif ? 4 : 3)) draw_dock_alarm(ra, dy);
+  else if (has_timer) draw_dock_timer(ra, dy);
+  if (dock_snap && dock_slide_t < 0.32f) {
+    const float p = jet_ease_out(jet_clamp01(dock_slide_t / 0.32f));
+    const float x = (dock_slide_dir > 0 ? -1.0f : 1.0f) * 240.0f * p;
+    jet_blit_display((int)x, 0, dock_snap, 240, 240, 1.0f);
+  }
+  dock_pct(total, dock_card, ra);
+}
+
 static void draw_screen(int sc, float a, float dy) {
   jet_clip_clear();
+  if (dock_active) { draw_dock(a, dy); return; }
   if (charge_active) {
     const CfxLayout L = charge_fx_layout(charge_t, battery_pct);
     if (L.done) {
@@ -2481,7 +2696,7 @@ static void detail_update(float dt) {
       else if (jet_finger.x > 8 && jet_finger.x < 232 && jet_finger.y > 52 && jet_finger.y < 239) {
         const float yy = jet_finger.y - 52 + set_scroll;
         const int i = (int)(yy / 76.0f);
-        if (i >= 0 && i < 7 && yy - i * 76.0f <= 64.0f) {
+        if (i >= 0 && i < 10 && yy - i * 76.0f <= 64.0f) {
           if (i == 0) {
             float v = (jet_finger.x - 68.0f) / 148.0f;
             v = jet_clamp01(v);
@@ -2527,6 +2742,23 @@ static void detail_update(float dt) {
           } else if (i == 6) {
             scramble_on = !scramble_on;
             if (scramble_on) last_scramble = jet_ms();
+            if (vibro_on) haptics_click();
+            save_ui();
+            jet_damage(0, 52, 239, 239);
+          } else if (i == 7) {
+            dock_ignore = !dock_ignore;
+            if (vibro_on) haptics_click();
+            save_ui();
+            jet_damage(0, 52, 239, 239);
+          } else if (i == 8) {
+            dock_period = dock_period == 5 ? 10 : dock_period == 10 ? 15 : 5;
+            dock_t = 0;
+            if (vibro_on) haptics_click();
+            save_ui();
+            jet_damage(0, 52, 239, 239);
+          } else if (i == 9) {
+            power_save_on = !power_save_on;
+            jet_power_save(power_save_on);
             if (vibro_on) haptics_click();
             save_ui();
             jet_damage(0, 52, 239, 239);
@@ -3118,12 +3350,42 @@ if (jet_ms() - battery_at > batt_period) {
   battery_charging = b.ok && b.charging;
   battery_usb = b.ok && b.usb;
   battery_ma = jet_charge_current_ma();
+  // Нет батареи: present=0 или 0% при внешнем питании и почти нулевом BAT.
+  const bool batt_absent = !b.present || (b.percent == 0 && b.mv < 1500);
+  const bool dock_now = b.ok && b.usb && batt_absent && !dock_ignore;
+  if (dock_now && !dock_active) {
+    dock_active = true;
+    dock_t = 0;
+    dock_anim_t = 0;
+    dock_card = 0;
+    screen = SC_FACE;
+    detail_app = -1;
+    trans_active = false;
+    face_clear_needed = true;
+    swallow_touch = true;
+    last_activity = jet_ms();
+    if (!jet_display_is_on()) {
+      apply_deep_fallback();
+      jet_display_on(true);
+    }
+    jet_damage_all();
+    JET_LOG("dock: battery absent, external power -> dock mode\n");
+  } else if (!dock_now && dock_active) {
+    dock_active = false;
+    face_clear_needed = true;
+    jet_damage_all();
+    JET_LOG("dock: exit\n");
+  }
+  if (battery_boot_poll) {
+    usb_prev = battery_usb;
+    battery_boot_poll = false;
+  }
   if (b.ok && b.percent >= 0 && (uint8_t)b.percent != battery_pct) {
     battery_pct = (uint8_t)b.percent;
     if (screen == SC_FACE && !charge_active) jet_damage(40, 30, 200, 82);
   }
   // старт по VBUS, а не по charging: при 100% charging==false, но анимация нужна
-  if (!charge_dbg && battery_usb && !usb_prev) {
+  if (!charge_dbg && battery_usb && b.present && !dock_active && !usb_prev) {
     charge_active = true;
     charge_t = 0;
     ma_disp = 0;
@@ -3347,6 +3609,31 @@ static void update(float dt) {
     return;
   }
   battery_poll();
+  if (dock_active) {
+    if (!jet_display_is_on()) jet_display_on(true);
+    last_activity = jet_ms();
+    dock_anim_t += dt;
+    if (dock_slide_t < 1.0f) dock_slide_t += dt;
+    const int total = dock_cards();
+    if (dock_card >= total) dock_card = 0;
+    static bool dock_swipe;
+    if (jet_finger.pressed) dock_swipe = false;
+    if (jet_finger.dragging && jet_finger.horiz) dock_swipe = true;
+    if (jet_finger.released && dock_swipe) {
+      const float dx = jet_finger.x - jet_finger.x0;
+      if (fabsf(dx) > 42) {
+        dock_switch(dx < 0 ? 1 : -1);
+        haptics_tick();
+      }
+      dock_swipe = false;
+    }
+    dock_t += dt;
+    if (dock_t >= (float)dock_period) {
+      dock_switch(1);
+    }
+    jet_damage_all();
+    return;
+  }
   const bool disp_on = jet_display_is_on();
   if (disp_on && !display_was_on) face_clear_needed = true;
   display_was_on = disp_on;
@@ -3613,6 +3900,17 @@ void setup() {
   sw_steps_on = ui_prefs.getBool("swstep", false);
   wave_wake_on = ui_prefs.getBool("wave", false);
   scramble_on = ui_prefs.getBool("scramble", true);
+  dock_ignore = ui_prefs.getBool("dockign", false);
+  if (ui_prefs.getUChar("dockv", 0) < 1) {
+    // одноразовая миграция: в старых сборках переключатель строк настроек
+    // мог случайно включить «игнорировать док».
+    dock_ignore = false;
+    ui_prefs.putBool("dockign", false);
+    ui_prefs.putUChar("dockv", 1);
+  }
+  dock_period = ui_prefs.getUChar("dockper", 10);
+  power_save_on = ui_prefs.getBool("psave", false);
+  if (dock_period != 5 && dock_period != 10 && dock_period != 15) dock_period = 10;
   charge_ma = ui_prefs.getUShort("chg", 200);
   charge_end_at = (time_t)ui_prefs.getULong64("chgend", 0);
   batt_unplug_pct = ui_prefs.getUChar("chgp", 0);
@@ -3623,6 +3921,7 @@ void setup() {
   if (!jet_begin(update, draw, JetConfig{(uint8_t)bright, true})) {
     Serial.println("jet_begin failed");
   }
+  jet_power_save(power_save_on);
   // Никогда не оставляем на PMU ток выше 400 мА; если в регистре больше — сбрасываем на 200.
   if (jet_charge_current_ma() > 400) charge_ma = 200;
   if (!jet_set_charge_current_ma(charge_ma)) {

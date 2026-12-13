@@ -139,7 +139,7 @@ JetBattery jpmu_battery() {
   pmu_r(0x01, &s2, 1);
   b.ok = true;
   b.present = (s1 & 0x08) != 0;
-  b.usb = (s1 & 0x20) && !(s2 & 0x08);
+  b.usb = (s1 & 0x20) != 0;  // VBUS good, независимо от состояния заряда/батареи
   b.charging = ((s2 >> 5) & 3) == 1;
   if (b.present) {
     uint8_t p = 0, vh = 0, vl = 0;
@@ -179,6 +179,7 @@ bool jet_set_charge_current_ma(uint16_t ma) {
 // ============================================================================
 static spi_device_handle_t disp;
 static bool disp_on = true;
+static bool power_save_mode;
 static uint8_t disp_level = 255;
 
 static void dc(int v) {
@@ -342,8 +343,8 @@ void jd_power(bool on) {
   if (on == disp_on) return;
   disp_on = on;
   if (on) {
-    // пробуждение: вернуть полную частоту для 60 FPS
-    setCpuFrequencyMhz(240);
+    // пробуждение: полная частота, либо 160 МГц в энергосбережении
+    setCpuFrequencyMhz(power_save_mode ? 160 : 240);
     cmd(0x29);
     backlight(disp_level);
     JET_LOG("disp: on, cpu %d MHz\n", (int)getCpuFrequencyMhz());
@@ -356,6 +357,14 @@ void jd_power(bool on) {
     JET_LOG("disp: off, cpu %d MHz\n", (int)getCpuFrequencyMhz());
   }
 }
+
+void jet_power_save(bool on) {
+  power_save_mode = on;
+  if (disp_on) setCpuFrequencyMhz(on ? 160 : 240);
+  else setCpuFrequencyMhz(80);
+  JET_LOG("power: save=%d, cpu=%d MHz\n", on ? 1 : 0, (int)getCpuFrequencyMhz());
+}
+bool jet_power_save_get() { return power_save_mode; }
 
 // ============================================================================
 //  Тач FT6X36
