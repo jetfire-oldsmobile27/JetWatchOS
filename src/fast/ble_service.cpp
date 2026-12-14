@@ -5,12 +5,14 @@
 #include <ArduinoJson.h>
 #include <NimBLEDevice.h>
 #include <esp_heap_caps.h>
+#include <freertos/queue.h>
 #include <sys/time.h>
 
 #include "gfx/jet.h"
 #include "steps_service.h"
 #include "alarm_service.h"
 #include "album_art.h"
+#include "psram_allocator.h"
 #include <time.h>
 
 #define BLE_NAME "TWatchS3"
@@ -33,6 +35,8 @@ struct BleLine {
   char s[BLE_LINE];
 };
 static QueueHandle_t s_q;
+static StaticQueue_t s_q_ctl;
+static jet::mem::Block s_q_store;
 static bool s_dbg_serial;
 static BleMediaState s_media_sink;
 static BleTimeoutSink s_timeout_sink;
@@ -105,7 +109,21 @@ static RxCB s_rx_cb;
 
 static bool ble_init() {
   if (s_inited) return true;
-  if (!s_q) s_q = xQueueCreate(32, sizeof(BleLine));
+  if (!s_q) {
+    // 32 строки по 512 байт — 16 КБ. Держим их в PSRAM, а очередь
+    // создаём статически: управляющая структура остаётся во внутренней RAM.
+    bool psram_queue = false;
+    auto storage = jet::mem::Block::create(sizeof(BleLine) * 32);
+    if (storage) {
+      s_q_store = std::move(*storage);
+      s_q = xQueueCreateStatic(32, sizeof(BleLine),
+                               static_cast<uint8_t *>(s_q_store.data()), &s_q_ctl);
+      psram_queue = s_q != nullptr;
+    }
+    if (!s_q) s_q = xQueueCreate(32, sizeof(BleLine));  // fallback: internal RAM
+    JET_LOG("ble: queue %u bytes %s\n", (unsigned)(sizeof(BleLine) * 32),
+            psram_queue ? "PSRAM" : "internal");
+  }
   if (!s_q) return false;
   NimBLEDevice::init(BLE_NAME);
   NimBLEDevice::setMTU(517);

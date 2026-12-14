@@ -2,10 +2,11 @@
 #include "album_art.h"
 
 #include <Arduino.h>
-#include <esp_heap_caps.h>
 
 #include "gfx/jet.h"
+#include "psram_allocator.h"
 
+static jet::mem::Block s_px_block;
 static uint16_t *s_px;
 static int s_w, s_h;
 static int s_got;
@@ -14,7 +15,7 @@ static uint32_t s_ver;
 static uint32_t s_accent, s_accent_ver = 0xFFFFFFFF;
 
 void art_clear() {
-  if (s_px) heap_caps_free(s_px);
+  s_px_block.reset();
   s_px = nullptr;
   s_w = s_h = s_got = 0;
   s_ready = false;
@@ -24,9 +25,10 @@ void art_clear() {
 void art_begin(int w, int h) {
   if (w < 8 || h < 8 || w > 128 || h > 128) return;
   art_clear();
-  s_px = (uint16_t *)heap_caps_malloc((size_t)w * h * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (!s_px) s_px = (uint16_t *)heap_caps_malloc((size_t)w * h * 2, MALLOC_CAP_8BIT);
-  if (!s_px) return;
+  auto block = jet::mem::Block::create((size_t)w * h * 2, alignof(uint16_t));
+  if (!block) return;
+  s_px_block = std::move(*block);
+  s_px = static_cast<uint16_t *>(s_px_block.data());
   s_w = w;
   s_h = h;
   s_got = 0;

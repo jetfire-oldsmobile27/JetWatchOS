@@ -25,9 +25,11 @@
 #include "speed_fx.h"
 #include "gps_service.h"
 #include "boot_image.h"
+#include "psram_allocator.h"
 #include <FFat.h>
 #include <Preferences.h>
 #include <esp_heap_caps.h>
+#include <freertos/queue.h>
 #include <ctype.h>
 
 #include <stdio.h>
@@ -438,6 +440,8 @@ struct NotifMsg {
   bool fullscreen;
 };
 static QueueHandle_t notif_q;
+static StaticQueue_t notif_q_ctl;
+static jet::mem::Block notif_q_store;
 
 static bool swallow_touch;
 static bool banner_on;
@@ -3974,6 +3978,7 @@ void setup() {
     Serial.println("jet_begin failed");
   }
   jet_power_save(power_save_on);
+  JET_LOG("psram: allocator %s\n", jet::mem::self_test() ? "ok" : "FAIL");
   // Никогда не оставляем на PMU ток выше 400 мА; если в регистре больше — сбрасываем на 200.
   if (jet_charge_current_ma() > 400) charge_ma = 200;
   if (!jet_set_charge_current_ma(charge_ma)) {
@@ -4017,7 +4022,15 @@ void setup() {
   batt_hist[0] = battery_pct;
   batt_hist_n = 1;
   batt_hist_at = jet_ms();
-  if (!notif_q) notif_q = xQueueCreate(8, sizeof(NotifMsg));
+  if (!notif_q) {
+    auto storage = jet::mem::Block::create(sizeof(NotifMsg) * 8);
+    if (storage) {
+      notif_q_store = std::move(*storage);
+      notif_q = xQueueCreateStatic(8, sizeof(NotifMsg),
+                                   static_cast<uint8_t *>(notif_q_store.data()), &notif_q_ctl);
+    }
+    if (!notif_q) notif_q = xQueueCreate(8, sizeof(NotifMsg));
+  }
   ble_set_notify_sink(ui_notify);
   ble_set_media_sink(ui_media_state);
   ble_set_power_save_sink(ui_apply_power_save);

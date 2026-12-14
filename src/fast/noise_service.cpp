@@ -6,6 +6,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
+#include <freertos/idf_additions.h>
 
 static i2s_chan_handle_t s_rx;
 static TaskHandle_t s_task;
@@ -54,7 +55,12 @@ bool noise_start() {
   s_has = false;
   s_run = true;
   if (i2s_channel_enable(s_rx) != ESP_OK) { noise_stop(); return false; }
-  if (xTaskCreatePinnedToCore(noise_task, "noise_mic", 4096, nullptr, 3, &s_task, 0) != pdPASS) {
+  BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(noise_task, "noise_mic", 4096, nullptr, 3, &s_task, 0,
+                                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (ok != pdPASS) {
+    ok = xTaskCreatePinnedToCore(noise_task, "noise_mic", 4096, nullptr, 3, &s_task, 0);
+  }
+  if (ok != pdPASS) {
     noise_stop(); return false;
   }
   JET_LOG("noise: PDM mic started\n");
