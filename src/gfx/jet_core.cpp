@@ -92,9 +92,13 @@ static void flush_frame() {
       const int y2 = (e + 1) * JET_ROWS;
       const int big = (y2 <= JET_H ? y2 : JET_H) - y;
       jd_window(0, y, JET_W, big);
+      // jfb может лежать в PSRAM; SPI DMA отдаём только из внутреннего
+      // packbuf. Копируем по 64 строки — так 112 КБ остаются свободными
+      // во внутренней RAM для Wi-Fi/BLE, а не заняты кадром.
       for (int r = 0; r < big; r += 64) {
         const int cr = big - r > 64 ? 64 : big - r;
-        jd_pixels(jfb + (y + r) * JET_W, cr * JET_W * 2);
+        memcpy(packbuf, jfb + (y + r) * JET_W, (size_t)cr * JET_W * 2);
+        jd_pixels(packbuf, cr * JET_W * 2);
       }
       b = e;
     } else {
@@ -365,9 +369,19 @@ bool jet_begin(JetUpdate update, JetDraw draw, const JetConfig &cfg) {
   jd_begin(cfg.brightness);
   if (cfg.touch) jt_begin();
 
-  jfb = (uint16_t *)heap_caps_aligned_alloc(16, JET_W * JET_H * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  if (!jfb) jfb = (uint16_t *)heap_caps_aligned_alloc(16, JET_W * JET_H * 2, MALLOC_CAP_SPIRAM);
-  packbuf = (uint16_t *)heap_caps_aligned_alloc(16, JET_W * JET_ROWS * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  // Кадр — 112 КБ. Держим его в PSRAM, а во внутренней RAM оставляем
+  // только 64-строчный буфер отправки. Иначе Wi-Fi, которому нужна именно
+  // внутренняя RAM, не может подняться (свободно ~25 КБ).
+  bool fb_psram = true;
+  jfb = (uint16_t *)heap_caps_aligned_alloc(16, JET_W * JET_H * 2,
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!jfb) {
+    fb_psram = false;
+    JET_LOG("jet: PSRAM fb failed, using internal\n");
+    jfb = (uint16_t *)heap_caps_aligned_alloc(16, JET_W * JET_H * 2,
+                                              MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  }
+  packbuf = (uint16_t *)heap_caps_aligned_alloc(16, JET_W * 64 * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (!jfb || !packbuf) {
     JET_LOG("jet: no framebuffer memory\n");
     return false;
@@ -375,10 +389,11 @@ bool jet_begin(JetUpdate update, JetDraw draw, const JetConfig &cfg) {
   memset(jfb, 0, JET_W * JET_H * 2);
   reset_damage();
 
-  // чистим панель от мусора
+  // чистим панель от мусора; jfb может быть в PSRAM
   for (int y = 0; y < JET_H; y += JET_ROWS) {
     const int rows = y + JET_ROWS <= JET_H ? JET_ROWS : JET_H - y;
-    jd_send(0, y, JET_W, rows, jfb + y * JET_W);
+    memcpy(packbuf, jfb + y * JET_W, (size_t)rows * JET_W * 2);
+    jd_send(0, y, JET_W, rows, packbuf);
   }
   jd_brightness(cfg.brightness);  // подсветка — уже на чёрном
 
@@ -387,7 +402,7 @@ bool jet_begin(JetUpdate update, JetDraw draw, const JetConfig &cfg) {
   ta.callback = frame_cb;
   ta.name = "jet_tick";
   if (esp_timer_create(&ta, &frame_timer) == ESP_OK) esp_timer_start_periodic(frame_timer, 1000000 / frame_hz);
-  JET_LOG("jet: %d MHz, fb %d KB, %d bands\n", (int)(getCpuFrequencyMhz()), (JET_W * JET_H * 2) / 1024, JET_BANDS);
+  JET_LOG("jet: %d MHz, fb %d KB %s, %d bands\n", (int)(getCpuFrequencyMhz()), (JET_W * JET_H * 2) / 1024, fb_psram ? "PSRAM" : "internal", JET_BANDS);
   return true;
 }
 

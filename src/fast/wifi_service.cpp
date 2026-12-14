@@ -40,6 +40,8 @@ static esp_event_handler_instance_t s_wifi_handler;
 static esp_event_handler_instance_t s_ip_handler;
 static bool s_handlers;
 
+static void stop_stack();
+
 static void bump(const char *status) {
   if (status) strlcpy(s_status, status, sizeof(s_status));
   s_version++;
@@ -70,14 +72,25 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 
 static bool start_stack() {
   if (s_state == WIFI_APP_CONNECTED || s_state == WIFI_APP_CONNECTING) return true;
-  JET_LOG("wifi: init, heap=%u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  JET_LOG("wifi: init, heap=%u largest=%u\n",
+          (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+          (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
   set_state(WIFI_APP_STARTING, "Wi-Fi: запуск");
+
+  // Любая ошибка старта должна снять уже созданные netif/event loop/Wi-Fi,
+  // иначе частично поднятый стек навсегда съедает внутреннюю RAM.
+  auto fail = [](const char *msg) -> bool {
+    JET_LOG("wifi: %s\n", msg);
+    stop_stack();
+    set_state(WIFI_APP_ERROR, msg);
+    return false;
+  };
+
   if (!s_event_loop) {
     esp_err_t e = esp_event_loop_create_default();
     if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
       JET_LOG("wifi: event loop err %s\n", esp_err_to_name(e));
-      set_state(WIFI_APP_ERROR, "Wi-Fi: ошибка event loop");
-      return false;
+      return fail("Wi-Fi: ошибка event loop");
     }
     s_event_loop = true;
   }
@@ -85,17 +98,13 @@ static bool start_stack() {
     esp_err_t e = esp_netif_init();
     if (e != ESP_OK) {
       JET_LOG("wifi: netif init err %s\n", esp_err_to_name(e));
-      set_state(WIFI_APP_ERROR, "Wi-Fi: ошибка netif");
-      return false;
+      return fail("Wi-Fi: ошибка netif");
     }
     s_netif_inited = true;
   }
   if (!s_sta_netif) {
     s_sta_netif = esp_netif_create_default_wifi_sta();
-    if (!s_sta_netif) {
-      set_state(WIFI_APP_ERROR, "Wi-Fi: ошибка STA netif");
-      return false;
-    }
+    if (!s_sta_netif) return fail("Wi-Fi: ошибка STA netif");
   }
   wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
   cfg.static_tx_buf_num = 4;
@@ -106,8 +115,7 @@ static bool start_stack() {
   esp_err_t e = esp_wifi_init(&cfg);
   if (e != ESP_OK) {
     JET_LOG("wifi: esp_wifi_init err %s\n", esp_err_to_name(e));
-    set_state(WIFI_APP_ERROR, "Wi-Fi: нет памяти");
-    return false;
+    return fail("Wi-Fi: нет памяти");
   }
   esp_wifi_set_storage(WIFI_STORAGE_RAM);
   e = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, nullptr, &s_wifi_handler);
@@ -115,9 +123,7 @@ static bool start_stack() {
     e = esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, nullptr, &s_ip_handler);
   if (e != ESP_OK) {
     JET_LOG("wifi: event handlers err %s\n", esp_err_to_name(e));
-    esp_wifi_deinit();
-    set_state(WIFI_APP_ERROR, "Wi-Fi: ошибка событий");
-    return false;
+    return fail("Wi-Fi: ошибка событий");
   }
   s_handlers = true;
   wifi_config_t wc = {};
@@ -129,8 +135,7 @@ static bool start_stack() {
   if (e == ESP_OK) e = esp_wifi_start();
   if (e != ESP_OK) {
     JET_LOG("wifi: start err %s\n", esp_err_to_name(e));
-    set_state(WIFI_APP_ERROR, "Wi-Fi: ошибка запуска");
-    return false;
+    return fail("Wi-Fi: ошибка запуска");
   }
   s_started_ms = millis();
   set_state(WIFI_APP_CONNECTING, "Wi-Fi: подключение");
@@ -206,10 +211,7 @@ static void wifi_task(void *) {
     WifiCmd c;
     if (xQueueReceive(s_q, &c, portMAX_DELAY) != pdTRUE) continue;
     if (c.kind == 0) {
-      if (!start_stack()) {
-        // Освобождаем частично поднятый стек, чтобы не течь.
-        set_state(WIFI_APP_ERROR, s_status);
-      }
+      start_stack();  // при ошибке сам чистит частично поднятый стек
     } else if (c.kind == 1) {
       stop_stack();
     } else if (c.kind == 2) {
@@ -226,6 +228,10 @@ void wifi_app_begin() {
 
 void wifi_app_enter() {
   if (!s_q) return;
+  // Повторное открытие приложения не должно запускать второй esp_wifi_init
+  // поверх уже поднимающегося/подключённого стека.
+  if (s_state == WIFI_APP_STARTING || s_state == WIFI_APP_CONNECTING ||
+      s_state == WIFI_APP_CONNECTED) return;
   s_result[0] = 0;
   if (!s_task) {
     // Стек обязательно во внутренней RAM: WiFi init временно отключает кэш
