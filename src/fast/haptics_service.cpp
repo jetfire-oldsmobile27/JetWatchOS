@@ -78,16 +78,18 @@ static void play(uint8_t effect, bool force = false) {
 
 static void timer_pattern_task(void *) {
   // RTP-режим даёт точные длительности, а не фиксированные ROM-эффекты.
+  // Амплитуда 255 — максимальная; для более сильного сигнала держим её
+  // дольше и добавляем больше длинных импульсов.
   s_drv.setMode(SensorDRV2605::MODE_REALTIME);
   s_drv.setRealtimeValue(255);
-  vTaskDelay(pdMS_TO_TICKS(700));
+  vTaskDelay(pdMS_TO_TICKS(1000));
   s_drv.setRealtimeValue(0);
-  vTaskDelay(pdMS_TO_TICKS(120));
-  for (int i = 0; i < 6; i++) {
+  vTaskDelay(pdMS_TO_TICKS(90));
+  for (int i = 0; i < 8; i++) {
     s_drv.setRealtimeValue(255);
-    vTaskDelay(pdMS_TO_TICKS(80));
+    vTaskDelay(pdMS_TO_TICKS(110));
     s_drv.setRealtimeValue(0);
-    if (i != 5) vTaskDelay(pdMS_TO_TICKS(100));
+    if (i != 7) vTaskDelay(pdMS_TO_TICKS(80));
   }
   s_drv.setMode(SensorDRV2605::MODE_INTTRIG);
   s_drv.setWaveform(0, 1);
@@ -148,6 +150,14 @@ void haptics_notify() {
   play(1, true);  // Strong Click 100%
 }
 
+void haptics_timer_remind() {
+  // 1000-ms Alert 100%: длинный непрерывный сигнал вместо прежнего короткого
+  // Strong Click — напоминание о таймере слышно и чувствуется заметно сильнее.
+  play(16, true);
+}
+
 void haptics_alarm() {
-  play(47, true);  // Buzz 1 100% — длинная сильная вибрация
+  // 1000-ms Alert 100% вместо короткого Buzz 1. Будильник вызывает это
+  // каждые 0.8 с, поэтому сигнал идёт почти без паузы и на полной амплитуде.
+  play(16, true);
 }

@@ -61,6 +61,7 @@ static int screen = SC_FACE;
 static int detail_app = -1;
 static void app_services_suspend();
 static void app_services_resume();
+static void app_services_stop();
 
 struct AppDef {
   const char *name;
@@ -122,7 +123,10 @@ static void flashlight_leave();
 static void go(int to) {
   if (trans_active || to == screen) return;
   if (screen == SC_FLASHLIGHT && to != SC_FLASHLIGHT) flashlight_leave();
-  if (screen == SC_DETAIL && to != SC_DETAIL && wifi_app_state() != WIFI_APP_OFF) wifi_app_leave();
+  if (screen == SC_DETAIL && to != SC_DETAIL) {
+    app_services_stop();
+    if (wifi_app_state() != WIFI_APP_OFF) wifi_app_leave();
+  }
   trans_horizontal = false;
   trans_h_sign = 1;
   if (trans_enter_dir != 0) {
@@ -664,6 +668,17 @@ static void apply_deep_fallback() {
   swallow_touch = true;
   jet_damage_all();
 }
+
+static void alarm_wake_cb() {
+  if (!jet_display_is_on()) {
+    apply_deep_fallback();
+    jet_display_on(true);
+    JET_LOG("display: wake on alarm\n");
+  }
+}
+
+static void alarm_leave_cb() { ui_back(); }
+
 static const uint16_t TIMEOUTS[] = {15, 30, 60, 0};
 static int timeout_idx = 1;
 
@@ -944,8 +959,15 @@ static void draw_app_row(int i, float y, float a, bool pressed, float sc) {
   else if (i == APP_TIMER) snprintf(sub, sizeof(sub), "%s · %s", tm_mode ? "Таймер" : "Секундомер",
                              tm_mode ? (tmr_run ? "идёт" : "пауза") : (timer_run ? "идёт" : "пауза"));
   else if (i == APP_NOTIF) snprintf(sub, sizeof(sub), notif_unread ? "%d новых" : "Нет новых", notif_unread);
-  else if (i == APP_ALARM) snprintf(sub, sizeof(sub), "%02u:%02u · %s", alarm_minutes() / 60, alarm_minutes() % 60,
-                             alarm_enabled() ? "вкл" : "выкл");
+  else if (i == APP_ALARM) {
+    if (alarm_enabled()) {
+      char d[24];
+      alarmui::days_label(alarm_days(), d, sizeof(d));
+      snprintf(sub, sizeof(sub), "%02u:%02u · %s", alarm_minutes() / 60, alarm_minutes() % 60, d);
+    } else {
+      snprintf(sub, sizeof(sub), "%02u:%02u · выкл", alarm_minutes() / 60, alarm_minutes() % 60);
+    }
+  }
   jet_text(jet_font_12, (i == APP_STEPS || i == APP_NOTIF || i == APP_ALARM) ? sub : d.sub, X(-52), Y(10), C_TEXT2, a, 0, bg, sc);
   jet_line(X(100), Y(-6), X(106), Y(0), 1.8f * sc, C_TEXT3, a);
   jet_line(X(106), Y(0), X(100), Y(6), 1.8f * sc, C_TEXT3, a);
@@ -1661,92 +1683,6 @@ static void draw_banner() {
   if (notif_unread) jet_circle(222, y + 12, 3, C_ACCENT, 1);
 }
 
-static bool dial_drag;
-static bool dial_inertia;
-static float dial_prev_angle;
-static float dial_accum;
-static float dial_vel;
-
-static void draw_detail_alarm(float a, float dy) {
-  const float cx = 120, cy = 132 + dy, R = 72;
-  jet_ring(cx, cy, R, 4, 0, 0, C_TRACK, a);
-  for (int i = 0; i < 24; i++) {
-    const float an = i * 0.2617994f;
-    const float r0 = R - 7, r1 = R - (i % 6 == 0 ? 15 : 11);
-    jet_line(cx + sinf(an) * r0, cy - cosf(an) * r0, cx + sinf(an) * r1, cy - cosf(an) * r1,
-             i % 6 == 0 ? 2.4f : 1.5f, i % 6 == 0 ? 0x4A4A52 : 0x33333A, a);
-  }
-  const uint16_t m = alarm_minutes();
-  const float ang = m / 1440.0f * 6.2831853f;
-  const float kx = cx + sinf(ang) * R, ky = cy - cosf(ang) * R;
-  jet_circle(kx, ky, 10, C_ACCENT, 0.22f * a);
-  jet_circle(kx, ky, 7, C_ACCENT, a);
-  jet_circle(kx, ky, 3, 0xFFFFFF, a);
-
-  char t[8];
-  snprintf(t, sizeof(t), "%02u:%02u", m / 60, m % 60);
-  text_mid(jet_font_40, t, cx, cy - 4, C_TEXT, a);
-  jet_text(jet_font_12, alarm_enabled() ? "включён" : "выключен", cx, cy + 22,
-           alarm_enabled() ? C_GREEN : C_TEXT3, a, 1, 0);
-
-  const bool on = alarm_enabled();
-  jet_rrect(34, 206 + dy, 206, 236 + dy, 15, on ? 0x17351F : 0x222227, a);
-  jet_text(jet_font_16, on ? "Выключить" : "Включить", 120, 215 + dy, on ? 0x7FD49B : C_TEXT, a, 1, -1);
-}
-
-static uint32_t alarm_pulse_at;
-static bool alarm_ui_on;
-static float alarm_anim, alarm_in, alarm_beat;
-static bool alarm_static_ready;
-static uint32_t alarm_flash_until;
-static float alarm_sweep_prev;
-static bool alarm_was_flash;
-
-#define ALARM_RAYS 16
-
-
-
-static void draw_alarm_ring() {
-  jet_clip_clear();
-  jet_dim(1);
-  const float cx = 120, cy = 120;
-  const float in = alarm_in;
-  const float sweep = alarm_anim * 1.1f;
-
-  if (!alarm_static_ready) {
-    jet_circle(cx, cy, 58, C_ACCENT, 0.06f * in);
-    alarm_static_ready = true;
-  }
-
-  for (int i = 0; i < ALARM_RAYS; i++) {
-    const float an = i * (6.2831853f / ALARM_RAYS);
-    const float s = sinf(an), c = cosf(an);
-    jet_line(cx + s * 142, cy - c * 142, cx + s * 112, cy - c * 112, 3.0f, C_ACCENT, 0.30f * in);
-    float d = an - sweep;
-    while (d > 3.14159265f) d -= 6.2831853f;
-    while (d < -3.14159265f) d += 6.2831853f;
-    const float k = fmaxf(0.0f, 1.0f - fabsf(d) / 0.5f);
-    if (k > 0.01f) {
-      const float len = (8.0f + 16.0f * k + 8.0f * alarm_beat) * in;
-      jet_line(cx + s * 112, cy - c * 112, cx + s * (112 - len), cy - c * (112 - len), 3.6f,
-               (i % 2 == 0) ? 0xFFB067 : 0xFFD3A8, (0.55f + 0.45f * k) * in);
-    }
-  }
-
-  const uint16_t m = alarm_minutes();
-  char t[8];
-  snprintf(t, sizeof(t), "%02u:%02u", m / 60, m % 60);
-  bool red = false;
-  if (alarm_flash_until > (uint32_t)jet_ms()) {
-    red = (((alarm_flash_until - (uint32_t)jet_ms()) / 60) & 1) == 0;
-  }
-  const float mid = jet_text_mid(jet_font_60, t);
-  jet_text(jet_font_60, t, 120, 104 - mid, red ? 0xFF453A : C_TEXT, in, 1, 0);
-  jet_rrect(58, 148, 182, 178, 15, C_ACCENT, in);
-  jet_text(jet_font_16, "Выключить", 120, 157, 0x2A1204, in, 1, -1);
-}
-
-
 static void draw_timer_done() {
   jet_clip_clear();
   jet_dim(1);
@@ -2098,7 +2034,13 @@ static void draw_detail_pc(float a, float dy) {
   jet_circle(212, 30 + dy, 7, dot, a);
   if (conn) jet_circle(212, 30 + dy, 12, dot, 0.18f * a);
 
+  char status_buf[112];
   const char *stt = wifi_app_status();
+  const jw::result::ModuleError werr = wifi_app_error();
+  if (werr != jw::result::ModuleError::Ok) {
+    snprintf(status_buf, sizeof(status_buf), "%s · %s", jw::result::code(werr), stt);
+    stt = status_buf;
+  }
   const int sw = jet_text_width(jet_font_12, stt);
   const float ssc = sw > 210 ? 210.0f / sw : 1.0f;
   jet_text(jet_font_12, stt, 120, 54 + dy, conn ? 0x6DD58C : (st == WIFI_APP_CONNECTING ? 0xFFB300 : 0xFF8A80), a, 1, -1, ssc);
@@ -2120,11 +2062,14 @@ static void draw_detail_pc(float a, float dy) {
 
 static void draw_detail(float a, float dy) {
   if (a <= 0.002f) return;
-  // кнопка назад: выше и стрелка по центру кружка
-  jet_circle(34, 30 + dy, 17, 0x1C1C1F, a);
-  jet_line(38, 23 + dy, 30, 30 + dy, 2, C_TEXT, a);
-  jet_line(30, 30 + dy, 38, 37 + dy, 2, C_TEXT, a);
-  if (detail_app >= 0 && detail_app != APP_MUSIC && detail_app != APP_IR && detail_app != APP_NOISE && detail_app != APP_GPS) {  // у плеера/пульта своя шапка
+  // У будильника собственный иммерсивный экран: шеврон и переключатель
+  // рисует alarm_fx, поэтому общий header/back ему не нужен.
+  if (detail_app != APP_ALARM) {
+    jet_circle(34, 30 + dy, 17, 0x1C1C1F, a);
+    jet_line(38, 23 + dy, 30, 30 + dy, 2, C_TEXT, a);
+    jet_line(30, 30 + dy, 38, 37 + dy, 2, C_TEXT, a);
+  }
+  if (detail_app >= 0 && detail_app != APP_MUSIC && detail_app != APP_IR && detail_app != APP_NOISE && detail_app != APP_GPS && detail_app != APP_ALARM) {  // у плеера/пульта своя шапка
     const char *name = APPS[detail_app].name;
     const int bw = jet_text_width(jet_font_24, name);
     const float maxw = detail_app == APP_NOTIF ? 132.0f : 155.0f;
@@ -2145,7 +2090,7 @@ static void draw_detail(float a, float dy) {
     case APP_MUSIC: draw_detail_music(a, dy); break;
     case APP_PHONE: draw_detail_phone(a, dy); break;
     case APP_NOTIF: draw_detail_notifications(a, dy); break;
-    case APP_ALARM: draw_detail_alarm(a, dy); break;
+    case APP_ALARM: alarm_draw(dy); break;
     case APP_IR: ir_app_draw(a, dy); break;
     case APP_PC: draw_detail_pc(a, dy); break;
     case APP_NOISE: noise_fx_draw(noise_ui.view(noise_t), dy); break;
@@ -2163,7 +2108,8 @@ static void draw_detail(float a, float dy) {
       v.speed_kmh = s.speed().speed_kmh();
       v.scale_kmh = speed_scale;
       v.sats_used = s.sats_used();
-      v.sats_view = s.sats_used() ? s.sats_view() : 0;
+      // Во время поиска показываем видимые GSV-спутники, даже пока нет фикса.
+      v.sats_view = s.sats_view();
       v.hdop = s.hdop();
       v.vmax_kmh = s.speed().vmax_kmh();
       v.dist_km = s.speed().dist_km();
@@ -2278,7 +2224,13 @@ static void draw_dock_alarm(float a, float dy) {
   char b[8];
   snprintf(b, sizeof(b), "%02u:%02u", alarm_minutes() / 60, alarm_minutes() % 60);
   jet_text(jet_font_60, b, 120, 92 + dy, 0xFF5A4E, a, 1, 0);
-  jet_text(jet_font_16, "включён", 120, 170 + dy, 0xD86A5E, a, 1, 0);
+  char sub[32];
+  const int32_t until = alarm_minutes_until();
+  if (until < 0) snprintf(sub, sizeof(sub), "включён");
+  else if (until < 60) snprintf(sub, sizeof(sub), "через %d мин", (int)until);
+  else if (until % 60 == 0) snprintf(sub, sizeof(sub), "через %d ч", (int)(until / 60));
+  else snprintf(sub, sizeof(sub), "через %d ч %d мин", (int)(until / 60), (int)(until % 60));
+  jet_text(jet_font_16, sub, 120, 170 + dy, 0xD86A5E, a, 1, 0);
 }
 
 static void draw_dock_timer(float a, float dy) {
@@ -2379,8 +2331,8 @@ static void draw() {
     draw_splash(1);
     return;
   }
-  if (alarm_ringing()) {
-    draw_alarm_ring();
+  if (alarm_modal()) {
+    alarm_draw();
     return;
   }
   if (tmr_finished) {
@@ -2441,6 +2393,7 @@ static void pl_goto(int i) {
 static void app_services_stop() {
   if (detail_app == APP_NOISE) noise_stop();
   if (detail_app == APP_GPS) gps_app_stop();
+  if (detail_app == APP_ALARM) alarm_close();
 }
 
 // Гасим тяжёлую периферию при выключении экрана: микрофон, GNSS, Wi-Fi.
@@ -2450,6 +2403,7 @@ static void app_services_suspend() {
   if (detail_app == APP_NOISE) noise_stop();
   if (detail_app == APP_GPS) gps_app_stop();
   if (detail_app == APP_PC && wifi_app_state() != WIFI_APP_OFF) wifi_app_leave();
+  if (detail_app == APP_ALARM) alarm_close();
 }
 
 static void app_services_resume() {
@@ -2462,6 +2416,7 @@ static void app_services_resume() {
        wifi_app_state() == WIFI_APP_ERROR)) {
     wifi_app_enter();
   }
+  if (detail_app == APP_ALARM && !alarm_visible()) alarm_open();
 }
 
 static void open_app(int i, int origin = SC_LIST, int enter_dir = 0) {
@@ -2481,6 +2436,7 @@ static void open_app(int i, int origin = SC_LIST, int enter_dir = 0) {
   // отладочной команды) не запускает go(); без полного кадра на экране
   // остаются куски предыдущего приложения.
   if (switching_detail) jet_damage_all();
+  if (i == APP_ALARM) { alarm_open(); go(SC_DETAIL); return; }
   if (i == APP_ABOUT) { about_open(); return; }
   if (i == APP_FLASHLIGHT) { flashlight_enter(); return; }
   if (i == APP_PC) { wifi_app_enter(); detail_app = APP_PC; go(SC_DETAIL); return; }
@@ -3001,75 +2957,6 @@ static void detail_update(float dt) {
     }
   }
 
-  if (detail_app == APP_ALARM) {
-    const float cx = 120, cy = 132, R = 72;
-    const float km = alarm_minutes() / 1440.0f * 6.2831853f;
-    const float kx = cx + sinf(km) * R, ky = cy - cosf(km) * R;
-    const float pdx = jet_finger.x - kx, pdy = jet_finger.y - ky;
-
-    if (jet_finger.pressed && pdx * pdx + pdy * pdy < 28 * 28) {
-      dial_drag = true;
-      dial_inertia = false;
-      dial_prev_angle = atan2f(jet_finger.x - cx, cy - jet_finger.y);
-      dial_accum = alarm_minutes();
-      dial_vel = 0;
-    }
-
-    if (dial_drag && jet_finger.down) {
-      const float an = atan2f(jet_finger.x - cx, cy - jet_finger.y);
-      float d = an - dial_prev_angle;
-      while (d > 3.14159265f) d -= 6.2831853f;
-      while (d < -3.14159265f) d += 6.2831853f;
-      dial_prev_angle = an;
-      const float arc = d * R;
-      // медленно — 1 минута на ~4,5 px дуги; быстро — до 4x
-      const float gain = 1.0f + 3.0f * jet_clamp01(fabsf(arc) / 9.0f);
-      const float dm = arc * 0.22f * gain;
-      dial_vel = dm / fmaxf(dt, 0.001f);
-      dial_accum += dm;
-      while (dial_accum < 0) dial_accum += 1440.0f;
-      while (dial_accum >= 1440.0f) dial_accum -= 1440.0f;
-      const int m = ((int)(dial_accum + 0.5f)) % 1440;
-      if (m != (int)alarm_minutes()) {
-        const int old = alarm_minutes();
-        alarm_set_minutes((uint16_t)m);
-        if (old / 60 != m / 60) haptics_bump();
-        else haptics_tick();
-        jet_damage(20, 58, 220, 212);
-      }
-    }
-
-    if (dial_drag && jet_finger.released) {
-      dial_drag = false;
-      dial_inertia = fabsf(dial_vel) > 5.0f;
-      if (!dial_inertia) alarm_flush();
-    }
-
-    if (dial_inertia && !dial_drag) {
-      dial_accum += dial_vel * dt;
-      dial_vel *= expf(-dt * 3.5f);
-      while (dial_accum < 0) dial_accum += 1440.0f;
-      while (dial_accum >= 1440.0f) dial_accum -= 1440.0f;
-      const int m = ((int)(dial_accum + 0.5f)) % 1440;
-      if (m != (int)alarm_minutes()) {
-        const int old = alarm_minutes();
-        alarm_set_minutes((uint16_t)m);
-        if (old / 60 != m / 60) haptics_bump();
-        else haptics_tick();
-        jet_damage(20, 58, 220, 212);
-      }
-      if (fabsf(dial_vel) < 3.0f) {
-        dial_inertia = false;
-        alarm_flush();
-      }
-    }
-
-    if (jet_finger.tap && jet_finger.y > 204) {
-      alarm_set_enabled(!alarm_enabled());
-      haptics_click();
-      jet_damage(20, 202, 220, 240);
-    }
-  }
   if (detail_app == APP_PC) {
     static uint32_t pc_seen;
     if (wifi_app_version() != pc_seen) {
@@ -3477,6 +3364,30 @@ static void update(float dt) {
     }
     return;
   }
+  // Будильник: планировщик и редактор/звонок живут в alarm_app.  Вызываем
+  // каждый кадр (в том числе при погашенном экране), чтобы не пропустить
+  // срабатывание и обработать касание к колёсам.
+  {
+    const bool was_modal = alarm_modal();
+    alarmui::Input in;
+    in.touch.down = jet_finger.down;
+    in.touch.pressed = jet_finger.pressed;
+    in.touch.released = jet_finger.released;
+    in.touch.x = jet_finger.x;
+    in.touch.y = jet_finger.y;
+    in.tap = jet_finger.tap;
+    in.dt = dt;
+    alarm_loop(in);
+    // If the ring/toast started over the alarm editor, returning to the editor
+    // is better than leaving the detail screen with a closed alarm page.
+    if (!alarm_modal() && was_modal && screen == SC_DETAIL && detail_app == APP_ALARM) alarm_open();
+    if (was_modal || alarm_modal()) last_activity = jet_ms();
+    if (alarm_ringing() && !jet_display_is_on()) {
+      apply_deep_fallback();
+      jet_display_on(true);
+    }
+    if (alarm_modal()) return;
+  }
   // Сброс таймера «сотрясения» на пробуждении и при возврате на циферблат:
   // иначе после выключенного экрана >60 с анимация выскакивает сразу.
   {
@@ -3560,57 +3471,6 @@ static void update(float dt) {
       return;
     }
   }
-  if (alarm_ringing()) {
-    if (!jet_display_is_on()) {
-      apply_deep_fallback();
-      jet_display_on(true);
-      JET_LOG("display: wake on alarm\n");
-    }
-    last_activity = jet_ms();
-    if (!alarm_ui_on) {
-      alarm_ui_on = true;
-      alarm_anim = 0;
-      alarm_in = 1;
-      alarm_beat = 1;
-      alarm_pulse_at = 0;
-      alarm_flash_until = jet_ms() + 360;
-      alarm_static_ready = false;
-      haptics_alarm();
-      jet_damage_all();
-    }
-    alarm_anim += dt;
-    alarm_in += (1.0f - alarm_in) * fminf(1.0f, dt * 7.0f);
-    alarm_beat *= expf(-dt * 3.2f);
-    const bool flash = alarm_flash_until > (uint32_t)jet_ms();
-    if (flash || alarm_was_flash) jet_damage(28, 62, 212, 146);
-    alarm_was_flash = flash;
-    const float sweep = alarm_anim * 1.1f;
-    for (int p = 0; p < 2; p++) {
-      const float sw = p == 0 ? sweep : alarm_sweep_prev;
-      const int sx = (int)(120 + sinf(sw) * 108), sy = (int)(120 - cosf(sw) * 108);
-      jet_damage(sx - 38, sy - 38, sx + 38, sy + 38);
-    }
-    alarm_sweep_prev = sweep;
-    if (jet_ms() - alarm_pulse_at > 800) {
-      alarm_pulse_at = jet_ms();
-      alarm_beat = 1;
-      alarm_flash_until = jet_ms() + 360;
-      haptics_alarm();
-    }
-    if (jet_finger.tap && jet_finger.y > 144 && jet_finger.y < 184 && jet_finger.x > 50 && jet_finger.x < 190) {
-      alarm_dismiss();
-      alarm_ui_on = false;
-      alarm_anim = alarm_in = alarm_beat = 0;
-      alarm_static_ready = false;
-      alarm_was_flash = false;
-      jet_damage_all();
-    }
-    return;
-  }
-  if (alarm_ui_on) {
-    alarm_ui_on = false;
-    jet_damage_all();
-  }
   tmr_tick(dt);
   {
     static uint32_t art_seen;
@@ -3639,7 +3499,7 @@ static void update(float dt) {
     if (jet_ms() - tmr_pulse_at > 1200) {
       tmr_pulse_at = jet_ms();
       tmr_beat = 1;
-      haptics_notify();
+      haptics_timer_remind();
     }
     if (jet_finger.tap && jet_finger.y > 150 && jet_finger.y < 198 && jet_finger.x > 50 && jet_finger.x < 190) {
       tmr_finished = false;
@@ -3990,6 +3850,7 @@ void setup() {
   steps_begin();
   steps_sw_enabled(sw_steps_on);
   about_begin();
+  alarm_set_ui_hooks(alarm_wake_cb, alarm_leave_cb);
   alarm_begin();
   haptics_begin();
   ir_begin();
@@ -4185,9 +4046,12 @@ static void serial_cmd() {
         break;
       case 'P':
         jet_power_report();
-        JET_LOG("ui: screen=%d detail=%d trans=%d display=%d off_at=%u\n",
+        alarm_debug_report();
+        gps_debug_report();
+        JET_LOG("ui: screen=%d detail=%d trans=%d display=%d off_at=%u alarm_visible=%d modal=%d ringing=%d\n",
                 screen, detail_app, trans_active ? 1 : 0, jet_display_is_on() ? 1 : 0,
-                (unsigned)off_at_ms);
+                (unsigned)off_at_ms, alarm_visible() ? 1 : 0, alarm_modal() ? 1 : 0,
+                alarm_ringing() ? 1 : 0);
         break;
       case 'p': {
         const bool on = !jet_display_is_on();
@@ -4310,7 +4174,6 @@ void loop() {
             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
             d.load0, d.load1);
   }
-  alarm_tick();
   ble_service_tick();
   {
     const int ws = wifi_app_state();

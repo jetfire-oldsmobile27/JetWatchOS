@@ -1,6 +1,7 @@
 // wifi_service.h — Wi-Fi только внутри приложения «ПК».
 #pragma once
 #include <stdint.h>
+#include "module_result.h"
 
 enum WifiAppState {
   WIFI_APP_OFF = 0,
@@ -20,3 +21,4 @@ int wifi_app_state();
 const char *wifi_app_status();
 const char *wifi_app_result();
 uint32_t wifi_app_version();
+jw::result::ModuleError wifi_app_error();

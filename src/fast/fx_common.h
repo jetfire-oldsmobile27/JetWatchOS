@@ -19,6 +19,7 @@ struct Accent { uint32_t dim, mid, hi; };
 constexpr Accent GREEN  = {0x1B8A47, 0x34C759, 0xC9FFDD};   // charge
 constexpr Accent YELLOW = {0x8F7400, 0xFFD60A, 0xFFF4B8};   // noise meter
 constexpr Accent CYAN   = {0x0E6E8C, 0x32D2FF, 0xD4F6FF};   // speedometer
+constexpr Accent ORANGE = {0x9A4B00, 0xFF8A1F, 0xFFD6AE};   // alarm (system accent)
 constexpr uint32_t AMBER = 0xFF9F0A, RED = 0xFF453A, TRACK = 0x2A2C30, GRAY = 0x8E8E93, GRAY_D = 0x5A5C61, WHITE = 0xFFFFFF;
 
 // ------------------------------------------------------------------ math / colour

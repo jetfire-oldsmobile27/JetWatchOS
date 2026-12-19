@@ -15,6 +15,10 @@
 #include <string.h>
 
 #include "gfx/jet.h"
+#include "module_result.h"
+
+using jw::result::ModuleError;
+using jw::result::Result;
 
 #define WIFI_SSID "JetLegacy_Bus"
 #define WIFI_PASS "50504022"
@@ -32,6 +36,7 @@ static volatile int s_state = WIFI_APP_OFF;
 static volatile uint32_t s_version;
 static char s_status[64] = "Wi-Fi выключен";
 static char s_result[64];
+static volatile ModuleError s_error = ModuleError::Ok;
 static uint32_t s_started_ms;
 static bool s_netif_inited;
 static bool s_event_loop;
@@ -63,34 +68,46 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         set_state(WIFI_APP_CONNECTING, "Wi-Fi: получение адреса");
     } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
       if (s_state == WIFI_APP_STOPPING) return;
+      s_error = ModuleError::NotAvailable;
       set_state(WIFI_APP_ERROR, "Wi-Fi: нет связи");
     }
   } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+    s_error = ModuleError::Ok;
     set_state(WIFI_APP_CONNECTED, "Wi-Fi подключён");
   }
 }
 
-static bool start_stack() {
-  if (s_state == WIFI_APP_CONNECTED || s_state == WIFI_APP_CONNECTING) return true;
+static Result start_stack() {
+  if (s_state == WIFI_APP_CONNECTED || s_state == WIFI_APP_CONNECTING) return {};
   JET_LOG("wifi: init, heap=%u largest=%u\n",
           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
   set_state(WIFI_APP_STARTING, "Wi-Fi: запуск");
 
-  // Любая ошибка старта должна снять уже созданные netif/event loop/Wi-Fi,
-  // иначе частично поднятый стек навсегда съедает внутреннюю RAM.
-  auto fail = [](const char *msg) -> bool {
+  // Any failure must tear down partially created netif/event loop/Wi-Fi,
+  // otherwise that memory is lost until reboot.
+  auto fail = [](ModuleError err, const char *msg) -> Result {
     JET_LOG("wifi: %s\n", msg);
+    s_error = err;
     stop_stack();
+    s_error = err;
     set_state(WIFI_APP_ERROR, msg);
-    return false;
+    return std::unexpected(err);
   };
+
+  // Software policy: the app services are paused when the display is off.
+  // Distinguish "power save is on" from the ordinary screen-off state.
+  if (!jet_display_is_on()) {
+    return fail(jet_power_save_get() ? ModuleError::PowerSaveEnabled : ModuleError::ScreenOff,
+                jet_power_save_get() ? "Wi-Fi: включено энергосбережение" : "Wi-Fi: экран выключен");
+  }
 
   if (!s_event_loop) {
     esp_err_t e = esp_event_loop_create_default();
     if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
       JET_LOG("wifi: event loop err %s\n", esp_err_to_name(e));
-      return fail("Wi-Fi: ошибка event loop");
+      return fail(e == ESP_ERR_NO_MEM ? ModuleError::InsufficientMemory : ModuleError::Internal,
+                  "Wi-Fi: ошибка event loop");
     }
     s_event_loop = true;
   }
@@ -98,13 +115,14 @@ static bool start_stack() {
     esp_err_t e = esp_netif_init();
     if (e != ESP_OK) {
       JET_LOG("wifi: netif init err %s\n", esp_err_to_name(e));
-      return fail("Wi-Fi: ошибка netif");
+      return fail(e == ESP_ERR_NO_MEM ? ModuleError::InsufficientMemory : ModuleError::Internal,
+                  "Wi-Fi: ошибка netif");
     }
     s_netif_inited = true;
   }
   if (!s_sta_netif) {
     s_sta_netif = esp_netif_create_default_wifi_sta();
-    if (!s_sta_netif) return fail("Wi-Fi: ошибка STA netif");
+    if (!s_sta_netif) return fail(ModuleError::InsufficientMemory, "Wi-Fi: ошибка STA netif");
   }
   wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
   cfg.static_tx_buf_num = 4;
@@ -115,7 +133,8 @@ static bool start_stack() {
   esp_err_t e = esp_wifi_init(&cfg);
   if (e != ESP_OK) {
     JET_LOG("wifi: esp_wifi_init err %s\n", esp_err_to_name(e));
-    return fail("Wi-Fi: нет памяти");
+    return fail(e == ESP_ERR_NO_MEM ? ModuleError::InsufficientMemory : ModuleError::Internal,
+                e == ESP_ERR_NO_MEM ? "Wi-Fi: нет памяти" : "Wi-Fi: ошибка запуска");
   }
   esp_wifi_set_storage(WIFI_STORAGE_RAM);
   e = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, nullptr, &s_wifi_handler);
@@ -123,7 +142,7 @@ static bool start_stack() {
     e = esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, nullptr, &s_ip_handler);
   if (e != ESP_OK) {
     JET_LOG("wifi: event handlers err %s\n", esp_err_to_name(e));
-    return fail("Wi-Fi: ошибка событий");
+    return fail(ModuleError::Internal, "Wi-Fi: ошибка событий");
   }
   s_handlers = true;
   wifi_config_t wc = {};
@@ -135,11 +154,13 @@ static bool start_stack() {
   if (e == ESP_OK) e = esp_wifi_start();
   if (e != ESP_OK) {
     JET_LOG("wifi: start err %s\n", esp_err_to_name(e));
-    return fail("Wi-Fi: ошибка запуска");
+    return fail(e == ESP_ERR_NO_MEM ? ModuleError::InsufficientMemory : ModuleError::Internal,
+                "Wi-Fi: ошибка запуска");
   }
   s_started_ms = millis();
+  s_error = ModuleError::Ok;
   set_state(WIFI_APP_CONNECTING, "Wi-Fi: подключение");
-  return true;
+  return {};
 }
 
 static void stop_stack() {
@@ -179,6 +200,7 @@ static void stop_stack() {
   JET_LOG("wifi: deinit %s (deinit=%s netif=%s loop=%s mode_err=%s sta_if=%p heap %u->%u)\n",
           ok ? "VERIFIED" : "FAILED", esp_err_to_name(de), esp_err_to_name(nd), esp_err_to_name(ed),
           esp_err_to_name(me), left, (unsigned)before, (unsigned)after);
+  s_error = ModuleError::Ok;
   set_state(WIFI_APP_OFF, "Wi-Fi выключен");
 }
 
@@ -211,7 +233,7 @@ static void wifi_task(void *) {
     WifiCmd c;
     if (xQueueReceive(s_q, &c, portMAX_DELAY) != pdTRUE) continue;
     if (c.kind == 0) {
-      start_stack();  // при ошибке сам чистит частично поднятый стек
+      (void)start_stack();  // при ошибке сам чистит стек и выставляет s_error
     } else if (c.kind == 1) {
       stop_stack();
     } else if (c.kind == 2) {
@@ -233,6 +255,7 @@ void wifi_app_enter() {
   if (s_state == WIFI_APP_STARTING || s_state == WIFI_APP_CONNECTING ||
       s_state == WIFI_APP_CONNECTED) return;
   s_result[0] = 0;
+  s_error = ModuleError::Ok;
   if (!s_task) {
     // Стек обязательно во внутренней RAM: WiFi init временно отключает кэш
     // flash, и задача со стеком в PSRAM ловит esp_task_stack_is_sane_cache_disabled.
@@ -265,6 +288,7 @@ bool wifi_app_send(const char *path) {
 void wifi_app_tick() {
   if (s_state == WIFI_APP_CONNECTING && s_started_ms && millis() - s_started_ms > 15000) {
     s_started_ms = 0;
+    s_error = ModuleError::Timeout;
     set_state(WIFI_APP_ERROR, "Wi-Fi: таймаут");
     WifiCmd c = {};
     c.kind = 1;
@@ -276,3 +300,4 @@ int wifi_app_state() { return s_state; }
 const char *wifi_app_status() { return s_status; }
 const char *wifi_app_result() { return s_result; }
 uint32_t wifi_app_version() { return s_version; }
+jw::result::ModuleError wifi_app_error() { return s_error; }

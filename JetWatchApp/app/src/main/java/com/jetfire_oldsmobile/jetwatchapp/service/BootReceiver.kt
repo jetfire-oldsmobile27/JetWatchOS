@@ -10,5 +10,6 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent?) {
         AppLog.i("SERVICE", "wake event: ${intent?.action}")
         WatchService.start(ctx)
+        ServiceScheduler.schedule(ctx)
     }
 }

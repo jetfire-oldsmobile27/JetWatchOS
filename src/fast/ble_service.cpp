@@ -395,7 +395,8 @@ static void handle_line(const char *s) {
       o["en"] = (i == 0) ? alarm_enabled() : false;
       o["h"] = (i == 0) ? m / 60 : 0;
       o["m"] = (i == 0) ? m % 60 : 0;
-      o["days"] = (i == 0) ? 0x7F : 0;
+      o["days"] = (i == 0) ? alarm_days() : 0;
+      o["snooze"] = (i == 0) ? alarm_snooze_min() : 0;
     }
     reply(r, id, true);
   } else if (!strcmp(cmd, "alarm_set")) {
@@ -404,7 +405,10 @@ static void handle_line(const char *s) {
       const int h = d["h"] | 7;
       const int m = d["m"] | 0;
       if (h >= 0 && h < 24 && m >= 0 && m < 60) alarm_set_minutes((uint16_t)(h * 60 + m));
+      if (d["days"].is<int>()) alarm_set_days((uint8_t)(d["days"] | jetalarm::DAYS_ALL));
+      if (d["snooze"].is<int>()) alarm_set_snooze((uint8_t)(d["snooze"] | 10));
       alarm_set_enabled(d["en"] | true);
+      alarm_flush();
     }
     JsonDocument r;
     reply(r, id, true);

@@ -10,5 +10,6 @@ void haptics_tick();     // лёгкий тик при прокрутке спи
 void haptics_bump();     // край списка / смена экрана
 void haptics_notify();   // заметная вибрация уведомления
 void haptics_alarm();    // длинная сильная вибрация будильника
-void haptics_timer_alert();  // 700 мс сильно + 6 коротких по 80 мс
+void haptics_timer_alert();  // 1000 мс сильно + 8 импульсов по 110 мс
+void haptics_timer_remind(); // длинное сильное напоминание, пока таймер не сброшен
 void haptics_splash();     // 1 секунда непрерывной сильной вибрации (заставка)

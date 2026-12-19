@@ -20,7 +20,6 @@ class WatchService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         AppLog.i("SERVICE", "start")
         WatchHub.startLoop()
-        ServiceScheduler.schedule(this)
         return START_STICKY
     }
 
@@ -41,7 +40,6 @@ class WatchService : Service() {
         fun start(ctx: Context) {
             runCatching { ctx.startService(Intent(ctx, WatchService::class.java)) }
                 .onFailure { AppLog.w("SERVICE", "start failed: ${it.message}") }
-            ServiceScheduler.schedule(ctx)
         }
 
         fun stop(ctx: Context) {
