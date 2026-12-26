@@ -331,12 +331,18 @@ void jet_blit_display(int x, int y, const uint16_t *src, int w, int h, float alp
     if (!clip_row(yy, cx0, cx1)) continue;
     const uint16_t *s = src + j * w;
     uint16_t *row = jfb + yy * JET_W;
+    if (A >= 256) {
+      int s0 = cx0 - x, s1 = cx1 - x;
+      if (s0 < 0) s0 = 0;
+      if (s1 >= w) s1 = w - 1;
+      if (s0 <= s1) memcpy(row + x + s0, s + s0, (size_t)(s1 - s0 + 1) * 2);
+      continue;
+    }
     for (int i = 0; i < w; i++) {
       const int xx = x + i;
       if (xx < cx0 || xx > cx1) continue;
       const uint16_t c = s[i];
-      if (A >= 256) row[xx] = c;
-      else {
+      {
         const uint16_t d = row[xx];
         const int r = (((c >> 11) & 31) * A + ((d >> 11) & 31) * (256 - A)) >> 8;
         const int g = (((c >> 5) & 63) * A + ((d >> 5) & 63) * (256 - A)) >> 8;

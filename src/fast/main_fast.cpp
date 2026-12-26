@@ -17,6 +17,7 @@
 #include "album_art.h"
 #include "charge_fx.h"
 #include "face_battery.h"
+#include "face_styles.h"
 #include "about_service.h"
 #include "ir_app.h"
 #include "ir_service.h"
@@ -65,6 +66,7 @@ static void app_services_resume();
 static void app_services_stop();
 static void face_badge_sync();
 static volatile bool face_badge_dirty;   // BLE-поток только просит пересинхронизацию
+static void face_carousel_cancel();
 
 struct AppDef {
   const char *name;
@@ -213,6 +215,22 @@ static bool last_display_on;
 static int last_face_screen = -1;
 static char fresh_clock[8] = "00:00";
 static bool date_dirty;
+
+// Выбор циферблата: 0 — текущий (стоковый), 1..20 — face_styles.h.
+static int face_index;
+static int face_preview;
+static bool face_carousel;
+static bool face_slide_active;
+static float face_slide_t;
+static int face_slide_dir;
+static uint16_t *face_snap;
+static uint16_t *face_next_snap;
+static bool face_slide_snap_ready;
+static int8_t face_slide_req;
+static int alt_last_sec = -1;
+static int alt_last_min = -1;
+static bool face_hold_fired;
+static bool face_carousel_swipe;
 
 static void clock_update() {
   struct timeval tv;
@@ -925,7 +943,7 @@ static void draw_frame(float a, float dy);
 static void draw_seconds(float a, float dy);
 
 
-static void draw_face(float a, float dy, bool draw_frame_ = true, bool draw_pct_ = true) {
+static void draw_stock_face(float a, float dy, bool draw_frame_ = true, bool draw_pct_ = true) {
   if (a <= 0.002f) return;
   // После пробуждения/заставки в буфере остаются старые пиксели (хвост секундной
   // дуги, логотип). Полный clear убирает «задвоение» индикатора.
@@ -947,6 +965,81 @@ static void draw_face(float a, float dy, bool draw_frame_ = true, bool draw_pct_
   // анимация.  Во время самой анимации draw_pct_=false, поэтому дубля нет.
   if (draw_pct_) face_badge.draw(a, dy);
 
+}
+
+static const char *face_name(int idx) {
+  return idx == 0 ? "Классика" : facealt::name(idx);
+}
+
+static facealt::Data face_alt_data() {
+  facealt::Data d;
+  d.hour = now_tm.tm_hour;
+  d.minute = now_tm.tm_min;
+  d.second = now_tm.tm_sec;
+  d.sec_frac = sec_frac;
+  d.wday = now_tm.tm_wday;
+  d.mday = now_tm.tm_mday;
+  d.mon = now_tm.tm_mon;
+  d.year = now_tm.tm_year + 1900;
+  d.batt_known = battery_ok_ms != 0 && (uint32_t)(jet_ms() - battery_ok_ms) < 10000;
+  d.pct = battery_pct;
+  d.charging = battery_charging;
+  d.usb = battery_usb;
+  d.power_save = power_save_on;
+  return d;
+}
+
+static void draw_face_carousel(float a, float dy) {
+  char label[64];
+  const int total = 1 + facealt::COUNT;
+  snprintf(label, sizeof(label), "%d/%d · %s", face_preview + 1, total, face_name(face_preview));
+  // The face is dimmed by jet_dim() in draw_face(); here only the compact
+  // chrome is opaque.
+  jet_rrect(30, 4 + dy, 210, 32 + dy, 14, 0x0B0B0F, a * 0.94f);
+  text_mid(jet_font_16, label, 120, 18 + dy, C_TEXT, a, -1);
+
+  jet_rrect(34, 214 + dy, 206, 234 + dy, 10, 0x0B0B0F, a * 0.86f);
+  text_mid(jet_font_12, "Свайп · тап — выбрать", 120, 224 + dy, C_TEXT2, a, -1);
+}
+
+// One picker card: dimmed live face + name/hint chrome.  Used both for the
+// visible card and to pre-render the next card into PSRAM for a swipe.
+static void draw_carousel_card(int idx, float a, float dy) {
+  // Dim the face at paint time.  A full-screen alpha rectangle performed a
+  // 57k-pixel blend every frame and was the main reason the carousel dragged:
+  // the picker's slide could only manage ~10 fps.  jet_dim scales colours
+  // without touching every pixel of the framebuffer.
+  jet_dim(0.66f);
+  if (idx == 0) draw_stock_face(a, dy, true, true);
+  else facealt::draw(idx, a, dy, face_alt_data());
+  jet_dim(1.0f);
+  draw_face_carousel(a, dy);
+}
+
+static void draw_face(float a, float dy, bool draw_frame_ = true, bool draw_pct_ = true) {
+  if (face_carousel) {
+    if (face_slide_active && face_slide_snap_ready) {
+      // Both cards are snapshots: the swipe no longer pays for face rasterising
+      // on every frame, only for two row-memcpy blits plus the SPI send.
+      const float p = jet_ease_in_out(jet_clamp01(face_slide_t / 0.24f));
+      const int old_x = (int)(-face_slide_dir * p * JET_W);
+      const int new_x = (int)(face_slide_dir * (1.0f - p) * JET_W);
+      jet_clip_clear();
+      if (face_next_snap) jet_blit_display(new_x, 0, face_next_snap, JET_W, JET_H, 1.0f);
+      if (face_snap) jet_blit_display(old_x, 0, face_snap, JET_W, JET_H, 1.0f);
+      return;
+    }
+    draw_carousel_card(face_preview, a, dy);
+    if (face_slide_active && face_snap) {
+      const float p = jet_ease_in_out(jet_clamp01(face_slide_t / 0.24f));
+      const int x = (int)(-face_slide_dir * p * JET_W);
+      jet_clip_clear();
+      jet_blit_display(x, 0, face_snap, JET_W, JET_H, 1.0f);
+    }
+    return;
+  }
+  if (face_index == 0) draw_stock_face(a, dy, draw_frame_, draw_pct_);
+  else facealt::draw(face_index, a, dy, face_alt_data());
 }
 
 static void draw_app_row(int i, float y, float a, bool pressed, float sc) {
@@ -2493,45 +2586,7 @@ static void open_app(int i, int origin = SC_LIST, int enter_dir = 0) {
   go(SC_DETAIL);
 }
 
-static void face_update() {
-  if (charge_active) return;
-  seconds_damage();
-  if (roll_anim) time_box_damage();
-  if (date_dirty) {
-    date_dirty = false;
-    jet_damage(0, 164, 239, 210);
-  }
-  if (last_sec >= 0 && now_tm.tm_sec < last_sec) {
-    JET_LOG("minute wrap at %02d:%02d\n", now_tm.tm_hour, now_tm.tm_min);
-    jet_damage_all();
-  }
-  last_sec = now_tm.tm_sec;
-
-  if (!last_scramble) last_scramble = jet_ms();
-  if (clock_scramble && jet_ms() - scramble_at >= 800) {
-    clock_scramble = false;
-    time_box_damage();   // вернуть реальное время, а не последний кадр перебора
-  }
-  if (scramble_on && !clock_scramble && jet_ms() - last_scramble >= 60000) {
-    clock_scramble = true;
-    scramble_at = jet_ms();
-    last_scramble = scramble_at;
-    scramble_swallow_touch = false;
-  }
-  if (clock_scramble) {
-    time_box_damage();
-    // Приоритет анимации: любые касания во время перебора не должны открывать
-    // приложения, скроллить или запускать свайп. Держим «глушение» до отпускания.
-    if (jet_finger.down || jet_finger.pressed || jet_finger.tap) scramble_swallow_touch = true;
-    return;
-  }
-  if (scramble_swallow_touch) {
-    if (!jet_touch_present() && !jet_finger.down) {
-      scramble_swallow_touch = false;
-      return;  // отпускание пальца после анимации не становится кликом
-    }
-    return;
-  }
+static void face_touch_nav() {
   static bool face_hsw;
   if (jet_finger.pressed) face_hsw = false;
   if (jet_finger.dragging && jet_finger.horiz) face_hsw = true;
@@ -2550,6 +2605,202 @@ static void face_update() {
     return;
   }
   if (jet_finger.released && jet_finger.dragging && jet_finger.y < jet_finger.y0 - 50) go(SC_LIST);
+}
+
+static void face_carousel_open() {
+  if (face_carousel || charge_active || dock_active || screen != SC_FACE ||
+      banner_on || notif_full_active) return;
+  face_carousel = true;
+  face_preview = face_index;
+  face_slide_active = false;
+  face_slide_snap_ready = false;
+  face_slide_req = 0;
+  face_carousel_swipe = false;
+  face_hold_fired = true;
+  alt_last_sec = -1;
+  alt_last_min = now_tm.tm_min;
+  if (!face_snap)
+    face_snap = (uint16_t *)heap_caps_malloc((size_t)JET_W * JET_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!face_next_snap)
+    face_next_snap = (uint16_t *)heap_caps_malloc((size_t)JET_W * JET_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  last_activity = jet_ms();
+  face_clear_needed = true;
+  haptics_bump();
+  jet_damage_all();
+}
+
+static void face_carousel_cancel() {
+  if (!face_carousel) return;
+  face_carousel = false;
+  face_slide_active = false;
+  face_slide_snap_ready = false;
+  face_slide_req = 0;
+  face_carousel_swipe = false;
+  face_preview = face_index;
+  face_clear_needed = true;
+  last_activity = jet_ms();
+  jet_damage_all();
+}
+
+static void face_carousel_commit() {
+  if (!face_carousel) return;
+  const int chosen = face_preview;
+  face_carousel = false;
+  face_slide_active = false;
+  face_slide_snap_ready = false;
+  face_slide_req = 0;
+  face_carousel_swipe = false;
+  if (chosen != face_index) {
+    face_index = chosen;
+    ui_prefs.putUChar("face", (uint8_t)face_index);
+    JET_LOG("face: %d %s\n", face_index, face_name(face_index));
+  }
+  face_preview = face_index;
+  alt_last_sec = -1;
+  alt_last_min = -1;
+  last_sec = -1;
+  roll_anim = false;
+  clock_scramble = false;
+  scramble_swallow_touch = false;
+  last_scramble = jet_ms();
+  face_clear_needed = true;
+  face_badge_sync();
+  face_badge.snap();
+  last_activity = jet_ms();
+  haptics_click();
+  jet_damage_all();
+}
+
+static void face_carousel_slide(int dir) {
+  if (face_slide_active) return;
+  const int total = 1 + facealt::COUNT;
+  const int next = (face_preview + dir + total) % total;
+  if (next == face_preview) return;
+  face_slide_dir = dir;
+  face_slide_t = 0;
+  // The old card is the frame currently on the glass.  The next card is
+  // rendered once into a PSRAM snapshot; every animation frame then only
+  // copies two images.  This is what makes a swipe smooth on the 240x240 SPI
+  // panel: the expensive face rasterisation happens once, not on every frame.
+  if (face_snap) jet_snapshot(face_snap);
+  face_preview = next;
+  alt_last_sec = now_tm.tm_sec;
+  alt_last_min = now_tm.tm_min;
+  face_slide_snap_ready = false;
+  if (face_snap && face_next_snap) {
+    jet_clip_clear();
+    jet_clear(0, 0, JET_W - 1, JET_H - 1, 0);
+    draw_carousel_card(face_preview, 1.0f, 0.0f);
+    jet_snapshot(face_next_snap);
+    face_slide_snap_ready = true;
+  }
+  face_slide_active = true;
+  haptics_tick();
+  jet_damage_all();
+}
+
+static void face_carousel_update(float dt) {
+  // While browsing, the previews are a picker rather than a live minute
+  // display: no per-second full redraws.  A slide re-renders the next face
+  // with the current time, and the chosen face goes live on commit.
+  if (date_dirty || now_tm.tm_min != alt_last_min) {
+    alt_last_min = now_tm.tm_min;
+    date_dirty = false;
+    jet_damage_all();
+  }
+  if (face_slide_req) {
+    const int dir = face_slide_req;
+    face_slide_req = 0;
+    if (!face_slide_active) face_carousel_slide(dir);
+    return;
+  }
+  if (face_slide_active) {
+    face_slide_t += dt / 0.24f;
+    if (face_slide_t >= 1.0f) {
+      face_slide_t = 1.0f;
+      face_slide_active = false;
+    }
+    jet_damage_all();
+    return;
+  }
+  if (jet_finger.pressed) face_carousel_swipe = false;
+  if (jet_finger.dragging && jet_finger.horiz) face_carousel_swipe = true;
+  if (jet_finger.released && face_carousel_swipe) {
+    face_carousel_swipe = false;
+    const float dx = jet_finger.x - jet_finger.x0;
+    if (fabsf(dx) > 28.f) face_carousel_slide(dx < 0 ? +1 : -1);
+    return;
+  }
+  if (jet_finger.tap) face_carousel_commit();
+}
+
+static void face_update(float dt) {
+  if (charge_active) return;
+  if (face_carousel) { face_carousel_update(dt); return; }
+
+  // Долгое удержание на циферблате — карусель.  Движение пальца отменяет
+  // удержание, чтобы свайп «в приложения» не открывал карусель.
+  if (!jet_finger.down) face_hold_fired = false;
+  else if (jet_finger.dragging) face_hold_fired = true;
+  if (!face_hold_fired && jet_finger.down && !jet_finger.dragging &&
+      (uint32_t)(jet_ms() - jet_finger.t0) >= 3000) {
+    face_carousel_open();
+    return;
+  }
+
+  if (face_index == 0) {
+    seconds_damage();
+    if (roll_anim) time_box_damage();
+    if (date_dirty) {
+      date_dirty = false;
+      jet_damage(0, 164, 239, 210);
+    }
+    if (last_sec >= 0 && now_tm.tm_sec < last_sec) {
+      JET_LOG("minute wrap at %02d:%02d\n", now_tm.tm_hour, now_tm.tm_min);
+      jet_damage_all();
+    }
+    last_sec = now_tm.tm_sec;
+
+    if (!last_scramble) last_scramble = jet_ms();
+    if (clock_scramble && jet_ms() - scramble_at >= 800) {
+      clock_scramble = false;
+      time_box_damage();   // вернуть реальное время, а не последний кадр перебора
+    }
+    if (scramble_on && !clock_scramble && jet_ms() - last_scramble >= 60000) {
+      clock_scramble = true;
+      scramble_at = jet_ms();
+      last_scramble = scramble_at;
+      scramble_swallow_touch = false;
+    }
+    if (clock_scramble) {
+      time_box_damage();
+      // Приоритет анимации: любые касания во время перебора не должны открывать
+      // приложения, скроллить или запускать свайп. Держим «глушение» до отпускания.
+      if (jet_finger.down || jet_finger.pressed || jet_finger.tap) scramble_swallow_touch = true;
+      return;
+    }
+    if (scramble_swallow_touch) {
+      if (!jet_touch_present() && !jet_finger.down) {
+        scramble_swallow_touch = false;
+        return;  // отпускание пальца после анимации не становится кликом
+      }
+      return;
+    }
+  } else {
+    // Static faces only need the minute.  Faces with a seconds hand or a
+    // blinking cursor refresh every second.  This keeps Day ring and most of
+    // the gallery from forcing a 25 ms full-screen repaint every second.
+    const bool sec_face = facealt::needs_second(face_index);
+    if (date_dirty || now_tm.tm_min != alt_last_min ||
+        (sec_face && now_tm.tm_sec != alt_last_sec)) {
+      alt_last_min = now_tm.tm_min;
+      alt_last_sec = now_tm.tm_sec;
+      date_dirty = false;
+      jet_damage_all();
+    }
+  }
+
+  face_touch_nav();
 }
 
 static void list_update(float dt) {
@@ -3312,6 +3563,10 @@ if (jet_ms() - battery_at > batt_period) {
   const bool boot_poll = battery_boot_poll;
   bool left_dock = false;
   const JetBattery b = jet_battery_now();
+  const uint8_t old_pct = battery_pct;
+  const bool old_usb = battery_usb;
+  const bool old_charging = battery_charging;
+  const bool old_known = battery_ok_ms != 0 && (uint32_t)(jet_ms() - battery_ok_ms) < 10000;
   const bool was_charging = battery_charging;
   battery_charging = b.ok && b.charging;
   battery_usb = b.ok && b.usb;
@@ -3353,6 +3608,7 @@ if (jet_ms() - battery_at > batt_period) {
   }
   // старт по VBUS, а не по charging: при 100% charging==false, но анимация нужна
   if (!charge_dbg && battery_usb && b.present && !dock_active && !usb_prev) {
+    if (face_carousel) face_carousel_cancel();
     charge_active = true;
     charge_pct = battery_pct;
     face_badge.anim_started();
@@ -3391,10 +3647,18 @@ if (jet_ms() - battery_at > batt_period) {
   }
   face_badge_sync();
   if (boot_poll || left_dock) face_badge.snap();
+  const bool new_known = battery_ok_ms != 0 && (uint32_t)(jet_ms() - battery_ok_ms) < 10000;
+  if ((battery_pct != old_pct || battery_usb != old_usb || battery_charging != old_charging ||
+       new_known != old_known) &&
+      (face_index > 0 || face_carousel) && screen == SC_FACE &&
+      jet_display_is_on() && !charge_active) {
+    jet_damage_all();
+  }
 }
 }
 
 static void update(float dt) {
+  if (face_carousel && (screen != SC_FACE || charge_active || !jet_display_is_on())) face_carousel_cancel();
   if (splash_active) {
     if (jet_ms() >= splash_until) {
       splash_active = false;
@@ -3491,6 +3755,7 @@ static void update(float dt) {
     }
   }
   if (notif_wake) {
+    if (face_carousel) face_carousel_cancel();
     if (!jet_display_is_on()) {
       apply_deep_fallback();
       if (!jet_display_is_on()) jet_display_on(true);
@@ -3686,7 +3951,7 @@ static void update(float dt) {
       banner_on = false;
       jet_damage(0, 0, JET_W - 1, 92);
     }
-    if (banner_on && jet_finger.tap) {
+    if (banner_on && jet_finger.tap && !face_carousel) {
       const float y = banner_y();
       if (jet_finger.y >= y && jet_finger.y <= y + 68 && jet_finger.x >= 10 && jet_finger.x <= 230) {
         open_notifications();
@@ -3809,7 +4074,7 @@ static void update(float dt) {
 
   about_set_active(screen == SC_ABOUT || (trans_active && trans_to == SC_ABOUT));
   switch (screen) {
-    case SC_FACE: face_update(); break;
+    case SC_FACE: face_update(dt); break;
     case SC_LIST: list_update(dt); break;
     case SC_DETAIL: detail_update(dt); break;
     case SC_ABOUT: about_update(dt); break;
@@ -3875,6 +4140,9 @@ void setup() {
   }
   dock_period = ui_prefs.getUChar("dockper", 10);
   power_save_on = ui_prefs.getBool("psave", false);
+  face_index = ui_prefs.getUChar("face", 0);
+  if (face_index > facealt::COUNT) face_index = 0;
+  face_preview = face_index;
   if (dock_period != 5 && dock_period != 10 && dock_period != 15) dock_period = 10;
   charge_ma = ui_prefs.getUShort("chg", 200);
   charge_end_at = (time_t)ui_prefs.getULong64("chgend", 0);
@@ -4042,6 +4310,32 @@ static void serial_cmd() {
         stopwatch = 0;
         timer_run = false;
         jet_damage_all();
+        break;
+      case 'e': {
+        last_activity = jet_ms();
+        if (face_carousel) face_carousel_commit();
+        else {
+          face_index = (face_index + 1) % (1 + facealt::COUNT);
+          face_preview = face_index;
+          ui_prefs.putUChar("face", (uint8_t)face_index);
+          alt_last_sec = -1;
+          alt_last_min = -1;
+          last_sec = -1;
+          face_clear_needed = true;
+          face_badge_sync();
+          face_badge.snap();
+          jet_damage_all();
+        }
+        break;
+      }
+      case 'C':
+        last_activity = jet_ms();
+        if (face_carousel) face_carousel_cancel();
+        else face_carousel_open();
+        break;
+      case 'K':
+        last_activity = jet_ms();
+        if (face_carousel && !face_slide_active) face_slide_req = 1;
         break;
       case 'm': open_app(APP_MUSIC); break;
       case 'N': open_app(APP_NOISE); break;
