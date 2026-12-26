@@ -16,6 +16,7 @@
 #include "alarm_service.h"
 #include "album_art.h"
 #include "charge_fx.h"
+#include "face_battery.h"
 #include "about_service.h"
 #include "ir_app.h"
 #include "ir_service.h"
@@ -62,6 +63,8 @@ static int detail_app = -1;
 static void app_services_suspend();
 static void app_services_resume();
 static void app_services_stop();
+static void face_badge_sync();
+static volatile bool face_badge_dirty;   // BLE-поток только просит пересинхронизацию
 
 struct AppDef {
   const char *name;
@@ -688,6 +691,7 @@ static void ui_apply_power_save(bool on) {
   power_save_on = on;
   jet_power_save(on);
   ui_prefs.putBool("psave", on);
+  face_badge_dirty = true;
 }
 
 static void save_ui() {
@@ -776,6 +780,9 @@ static float ma_disp;
 static bool usb_prev;
 static bool battery_usb;
 static bool battery_boot_poll = true;
+static facebat::Badge face_badge;
+static uint32_t battery_ok_ms;   // последнее успешное чтение уровня заряда
+static uint8_t charge_pct;       // уровень, замороженный на время зарядной анимации
 static NoiseUi noise_ui;
 static float noise_t;
 static float speed_t, speed_scale = 60.f;
@@ -935,10 +942,10 @@ static void draw_face(float a, float dy, bool draw_frame_ = true, bool draw_pct_
   // дата
   jet_text(jet_font_16, date_str, 120, 172 + dy, C_TEXT2, a, 1, 0);
 
-  // процент в верхней части; во время зарядки — тот же cfx_draw_pct, что и в анимации
-  if (draw_pct_ && battery_usb) {
-    cfx_draw_pct(120, 54 + dy, 0.72f, 0x6DD58C, a, battery_pct);
-  }
+  // Постоянный индикатор батареи: на батарее — тихая капсула с процентом,
+  // при USB — та же крупная зелёная цифра, в которую прилетает зарядная
+  // анимация.  Во время самой анимации draw_pct_=false, поэтому дубля нет.
+  if (draw_pct_) face_badge.draw(a, dy);
 
 }
 
@@ -2284,14 +2291,16 @@ static void draw_screen(int sc, float a, float dy) {
   jet_clip_clear();
   if (dock_active) { draw_dock(a, dy); return; }
   if (charge_active) {
-    const CfxLayout L = charge_fx_layout(charge_t, battery_pct);
+    const CfxLayout L = charge_fx_layout(charge_t, charge_pct);
     if (L.done) {
       charge_active = false;
+      face_badge.anim_finished();
       draw_face(a, dy, true, true);
       return;
     }
-    draw_face(a * L.face_a, dy, false, false);
-    charge_fx_draw(charge_t, battery_pct, ma_disp, dy);
+    // Рамка появляется вместе с часами, а не отдельным кадром после кольца.
+    draw_face(a * L.face_a, dy, L.ring_a < 0.01f, false);
+    charge_fx_draw(charge_t, charge_pct, ma_disp, dy);
     return;
   }
   if (notif_full_active) { draw_notif_full(a, dy); return; }
@@ -3268,11 +3277,40 @@ static void wave_wake_tick() {
   if (wave_motion_at && now - wave_motion_at > 1500) wave_motion_at = 0;
 }
 
+static void face_badge_sync() {
+  facebat::Input in;
+  in.pct = battery_pct;
+  in.known = battery_ok_ms != 0 && (uint32_t)(jet_ms() - battery_ok_ms) < 10000;
+  in.usb = battery_usb;
+  in.charging = battery_charging;
+  in.power_save = power_save_on;
+  facebat::Rect r[2];
+  const bool visible = screen == SC_FACE && !dock_active && jet_display_is_on();
+  const int n = face_badge.update(in, charge_active, visible, r);
+  for (int i = 0; i < n; i++) jet_damage(r[i].x0, r[i].y0, r[i].x1, r[i].y1);
+}
+
+// Плавные переходы значка и болта.  Тик не должен опережать последний кадр
+// зарядной анимации: иначе болт начнёт проявляться ещё до первого кадра
+// постоянного циферблата и стыковка «пиксель в пиксель» сломается.
+static void face_badge_tick(float dt) {
+  if (face_badge_dirty) {
+    face_badge_dirty = false;
+    face_badge_sync();
+  }
+  if (charge_active || dock_active || screen != SC_FACE || !jet_display_is_on()) return;
+  facebat::Rect r[2];
+  if (face_badge.tick(dt, r))
+    jet_damage(r[0].x0, r[0].y0, r[0].x1, r[0].y1);
+}
+
 static void battery_poll() {
 // батарея
 const uint32_t batt_period = jet_display_is_on() ? 250 : 1000;
 if (jet_ms() - battery_at > batt_period) {
   battery_at = jet_ms();
+  const bool boot_poll = battery_boot_poll;
+  bool left_dock = false;
   const JetBattery b = jet_battery_now();
   const bool was_charging = battery_charging;
   battery_charging = b.ok && b.charging;
@@ -3300,6 +3338,7 @@ if (jet_ms() - battery_at > batt_period) {
     JET_LOG("dock: battery absent, external power -> dock mode\n");
   } else if (!dock_now && dock_active) {
     dock_active = false;
+    left_dock = true;
     face_clear_needed = true;
     jet_damage_all();
     JET_LOG("dock: exit\n");
@@ -3308,13 +3347,15 @@ if (jet_ms() - battery_at > batt_period) {
     usb_prev = battery_usb;
     battery_boot_poll = false;
   }
-  if (b.ok && b.percent >= 0 && (uint8_t)b.percent != battery_pct) {
+  if (b.ok && b.percent >= 0) {
     battery_pct = (uint8_t)b.percent;
-    if (screen == SC_FACE && !charge_active) jet_damage(40, 30, 200, 82);
+    battery_ok_ms = jet_ms();
   }
   // старт по VBUS, а не по charging: при 100% charging==false, но анимация нужна
   if (!charge_dbg && battery_usb && b.present && !dock_active && !usb_prev) {
     charge_active = true;
+    charge_pct = battery_pct;
+    face_badge.anim_started();
     charge_t = 0;
     ma_disp = 0;
     screen = SC_FACE;
@@ -3331,7 +3372,7 @@ if (jet_ms() - battery_at > batt_period) {
   }
   // выдернули кабель — не обрывать, а быстро доиграть хвост
   if (!charge_dbg && !battery_usb && usb_prev && charge_active) {
-    charge_t = fmaxf(charge_t, charge_fx_shrink_start(battery_pct));
+    charge_t = fmaxf(charge_t, charge_fx_shrink_start(charge_pct));
   }
   usb_prev = battery_usb;
   // переход из зарядки в работу — фиксируем момент снятия с зарядки
@@ -3348,6 +3389,8 @@ if (jet_ms() - battery_at > batt_period) {
     if (batt_hist_n < BATT_HIST) batt_hist[batt_hist_n++] = battery_pct;
     else { memmove(batt_hist, batt_hist + 1, (BATT_HIST - 1) * sizeof(float)); batt_hist[BATT_HIST - 1] = battery_pct; }
   }
+  face_badge_sync();
+  if (boot_poll || left_dock) face_badge.snap();
 }
 }
 
@@ -3402,16 +3445,21 @@ static void update(float dt) {
       last_scramble = jet_ms();
       clock_scramble = false;
       scramble_swallow_touch = false;
+      // Возврат на циферблат — сразу в актуальную позу, без перехода из
+      // состояния, которое было до ухода с экрана.
+      if (!charge_active) { face_badge_sync(); face_badge.snap(); }
     }
     last_face_screen = screen;
   }
+  face_badge_tick(dt);
   if (charge_active) {
     if (!charge_dbg) charge_t += dt;
     last_activity = jet_ms();
-    const float total = charge_fx_layout(0, battery_pct).total;
-    if (jet_finger.tap) charge_t = fmaxf(charge_t, charge_fx_shrink_start(battery_pct));
+    const float total = charge_fx_layout(0, charge_pct).total;
+    if (jet_finger.tap) charge_t = fmaxf(charge_t, charge_fx_shrink_start(charge_pct));
     if (charge_t >= total) {
       charge_active = false;
+      face_badge.anim_finished();
       face_clear_needed = true;
       jet_damage_all();
     } else {
@@ -3545,6 +3593,7 @@ static void update(float dt) {
     // Панель выходила из sleep: в её GRAM мог остаться старый кадр, а
     // приложение — успеть смениться. Полный кадр обязателен.
     jet_damage_all();
+    if (!charge_active) { face_badge_sync(); face_badge.snap(); }
     app_services_resume();
   }
   display_was_on = disp_on;
@@ -4001,16 +4050,21 @@ static void serial_cmd() {
         if (charge_dbg) {
           charge_dbg = false;
           charge_active = false;
+          face_badge.anim_finished();
           battery_usb = false;
           usb_prev = true;
           face_clear_needed = true;
           jet_damage_all();
+          face_badge_sync();
           break;
         }
         charge_dbg = true;
         charge_active = true;
+        charge_pct = 80;
+        face_badge.anim_started();
         charge_t = 0;
         battery_pct = 80;
+        battery_ok_ms = jet_ms();
         battery_ma = 300;
         ma_disp = 300;
         battery_usb = true;
@@ -4031,6 +4085,7 @@ static void serial_cmd() {
         qbuf[qn] = 0;
         if (qn) charge_t = atof(qbuf);
         jet_damage_all();
+        face_badge_sync();
         break;
       }
       case 'd': open_app(APP_SETTINGS); break;

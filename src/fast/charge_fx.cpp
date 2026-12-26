@@ -13,7 +13,7 @@
 #endif
 namespace {
 // ------------------------------------------------------------------ palette
-constexpr uint32_t G_DIM = 0x1B8A47, G_MID = 0x34C759, G_HI = 0xC9FFDD, C_TRACK_ = 0x2A2C30, WHITE = 0xFFFFFF, G_TXT = 0x6DD58C;
+constexpr uint32_t G_DIM = 0x1B8A47, G_MID = 0x34C759, G_HI = 0xC9FFDD, C_TRACK_ = 0x2A2C30, WHITE = 0xFFFFFF;
 constexpr float CX = 120.f, CYC = 120.f;           // wave / sphere centre
 constexpr float FR_X0_ = 6.f, FR_Y0_ = 6.f, FR_X1_ = 233.f, FR_Y1_ = 233.f, FR_R_ = 34.f;
 
@@ -109,10 +109,10 @@ CfxLayout charge_fx_layout(float t, int pct) {
   L.total = s.total; L.done = t >= s.total;
   const float sh = sstep(0.f, 1.f, sat((t - s.shrink0) / s.shrinkT));
   const float in = easeOutBack(sat((t - 0.025f) / 0.225f));
-  L.pct_scale = jet_lerp(0.82f + 0.18f * in, 0.72f, sh);        // 1.0 -> 0.72  ("slightly smaller than the clock digits")
-  L.pct_cy = jet_lerp(104.f, 54.f, sh);
+  L.pct_scale = jet_lerp(0.82f + 0.18f * in, CFX_END_SCALE, sh);        // 1.0 -> 0.72  ("slightly smaller than the clock digits")
+  L.pct_cy = jet_lerp(104.f, CFX_END_CY, sh);
   L.pct_a = sat((t - 0.01f) / 0.10f);
-  L.pct_rgb = mixc(WHITE, G_TXT, sh);
+  L.pct_rgb = mixc(WHITE, CFX_END_RGB, sh);
   L.face_a = sstep(0.f, 1.f, sat((t - s.face0) / s.faceT));
   L.ring_a = 1.f - L.face_a;
   const float hit = sat((t - (s.wave0 + 0.275f)) / 0.225f);       // thickness grows as the wave reaches the frame
@@ -124,6 +124,12 @@ CfxLayout charge_fx_layout(float t, int pct) {
   L.pct_shown = pct;                     // default: the real value is on screen from the first frame
 #endif
   return L;
+}
+
+float cfx_pct_left(float cx, float scale, int number) {
+  char d[8]; snprintf(d, sizeof d, "%d", number);
+  const int wd = jet_text_width(jet_font_60, d, scale), wp = jet_text_width(jet_font_60, "%", scale * 0.50f);
+  return cx - (wd + 2.f * scale + wp) * .5f;
 }
 
 void cfx_draw_pct(float cx, float cy, float scale, uint32_t rgb, float alpha, int number) {
